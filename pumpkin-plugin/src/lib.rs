@@ -11,17 +11,17 @@ use pumpkin_plugin_api::{
     Context, Plugin, PluginMetadata, Result,
     events::{
         BlockBreakEvent, BlockPlaceEvent, EventPriority, InventoryClickEvent, PacketReceivedEvent,
-        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
-        PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
-        PlayerElytraBoostEvent, PlayerToggleSprintEvent, PlayerVelocityEvent,
+        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerElytraBoostEvent,
+        PlayerInputEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
+        PlayerTeleportEvent, PlayerToggleSprintEvent, PlayerVelocityEvent,
     },
     register_plugin,
 };
 
 use checks::{
-    AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, InventoryChecks,
-    MovementChecks, PacketChecks, PacketOrderChecks, PlayerCleanup, PlayerInputChecks,
-    ElytraBoostCompensation, SprintChecks, TeleportReset, VelocityCompensation,
+    AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks,
+    ElytraBoostCompensation, InventoryChecks, MovementChecks, PacketChecks, PacketOrderChecks,
+    PlayerCleanup, PlayerInputChecks, SprintChecks, TeleportReset, VelocityCompensation,
 };
 use physics::PhysicsMovementChecks;
 use state::SharedState;

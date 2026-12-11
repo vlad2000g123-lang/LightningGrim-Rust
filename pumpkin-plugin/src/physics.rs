@@ -251,7 +251,6 @@ fn movement_candidates(
     candidates
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MovementMode {
     Ground,
@@ -272,11 +271,7 @@ fn water_candidates(
     sprinting: bool,
     jump_pressed: Option<bool>,
 ) -> Vec<Position> {
-    let frictions: &[f64] = if sprinting {
-        &[0.8, 0.9]
-    } else {
-        &[0.8, 0.96]
-    };
+    let frictions: &[f64] = if sprinting { &[0.8, 0.9] } else { &[0.8, 0.96] };
     let efficiency_speed =
         0.02 + (movement_speed.clamp(0.01, 1.0) - 0.02) * water_efficiency.clamp(0.0, 1.0);
     let swim_speeds = [0.02, efficiency_speed];
@@ -333,16 +328,8 @@ fn lava_candidates(
         let x = previous_velocity.0 * 0.5 + input_x;
         let z = previous_velocity.2 * 0.5 + input_z;
         // Pre-1.16 and post-1.16 clients use different vertical fluid drag.
-        result.push((
-            x,
-            previous_velocity.1 * 0.5 - gravity * 0.25,
-            z,
-        ));
-        result.push((
-            x,
-            previous_velocity.1 * 0.8 - gravity * 0.25,
-            z,
-        ));
+        result.push((x, previous_velocity.1 * 0.5 - gravity * 0.25, z));
+        result.push((x, previous_velocity.1 * 0.8 - gravity * 0.25, z));
     }
     result
 }
@@ -351,19 +338,15 @@ fn look_vector(yaw: f32, pitch: f32) -> Position {
     let yaw = f64::from(yaw).to_radians();
     let pitch = f64::from(pitch).to_radians();
     let cos_pitch = pitch.cos();
-    (
-        -yaw.sin() * cos_pitch,
-        -pitch.sin(),
-        yaw.cos() * cos_pitch,
-    )
+    (-yaw.sin() * cos_pitch, -pitch.sin(), yaw.cos() * cos_pitch)
 }
 
 fn elytra_candidate(previous_velocity: Position, yaw: f32, pitch: f32, gravity: f64) -> Position {
     let look = look_vector(yaw, pitch);
     let horizontal_look = (look.0 * look.0 + look.2 * look.2).sqrt();
-    let horizontal_speed =
-        (previous_velocity.0 * previous_velocity.0 + previous_velocity.2 * previous_velocity.2)
-            .sqrt();
+    let horizontal_speed = (previous_velocity.0 * previous_velocity.0
+        + previous_velocity.2 * previous_velocity.2)
+        .sqrt();
     let pitch_radians = f64::from(pitch).to_radians();
     let vert_cos_rotation = pitch_radians.cos().powi(2);
 
@@ -424,9 +407,7 @@ fn special_candidates(
             sprinting,
             jump_pressed,
         ),
-        MovementMode::Lava => {
-            lava_candidates(previous_velocity, inputs, yaw, gravity, using_item)
-        }
+        MovementMode::Lava => lava_candidates(previous_velocity, inputs, yaw, gravity, using_item),
         MovementMode::Elytra => vec![
             elytra_candidate(previous_velocity, yaw, pitch, gravity),
             // Include a small drag/velocity uncertainty for potion and client
@@ -553,9 +534,7 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
 
         let now = Instant::now();
         let boost_active = self.state.with_player(&player_name, |state| {
-            state
-                .elytra_boost_until
-                .is_some_and(|until| now < until)
+            state.elytra_boost_until.is_some_and(|until| now < until)
         });
         if boost_active {
             self.state.with_player(&player_name, |state| {
@@ -1043,5 +1022,4 @@ mod tests {
         assert!(water.iter().all(|candidate| finite_position(*candidate)));
         assert!(lava.iter().all(|candidate| finite_position(*candidate)));
     }
-
 }
