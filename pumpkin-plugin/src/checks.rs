@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{
     Server,
-    common::{BlockPos, EntityPose, GameMode},
+    common::{BlockPos, ClickType, EntityPose, GameMode},
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
@@ -1264,6 +1264,14 @@ impl EventHandler<PlayerChatEvent> for ChatChecks {
 
 /// Inventory sanity checks are event based because Pumpkin exposes
 /// click contents/cursor as typed item-stack handles.
+fn valid_hotbar_button(click_type: ClickType, hotbar_button: i32) -> bool {
+    match click_type {
+        ClickType::NumberKey => (0..=8).contains(&hotbar_button),
+        ClickType::Unknown => false,
+        _ => hotbar_button == -1,
+    }
+}
+
 pub(crate) struct InventoryChecks {
     pub(crate) state: SharedState,
 }
@@ -1285,8 +1293,7 @@ impl EventHandler<InventoryClickEvent> for InventoryChecks {
 
         if event.slot < -999
             || event.raw_slot < -999
-            || event.hotbar_button < -1
-            || event.hotbar_button > 8
+            || !valid_hotbar_button(event.click_type, event.hotbar_button)
         {
             event.cancelled = true;
             report(
@@ -1455,6 +1462,29 @@ impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
     ) -> EventData<PlayerLeaveEvent> {
         self.state.remove_player(&event.player.get_name());
         event
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use pumpkin_plugin_api::common::ClickType;
+
+    use super::valid_hotbar_button;
+
+    #[test]
+    fn number_key_click_requires_a_valid_hotbar_index() {
+        assert!(valid_hotbar_button(ClickType::NumberKey, 0));
+        assert!(valid_hotbar_button(ClickType::NumberKey, 8));
+        assert!(!valid_hotbar_button(ClickType::NumberKey, -1));
+        assert!(!valid_hotbar_button(ClickType::NumberKey, 9));
+    }
+
+    #[test]
+    fn non_number_click_must_not_carry_a_hotbar_index() {
+        assert!(valid_hotbar_button(ClickType::Left, -1));
+        assert!(valid_hotbar_button(ClickType::ShiftRight, -1));
+        assert!(!valid_hotbar_button(ClickType::Left, 2));
+        assert!(!valid_hotbar_button(ClickType::Unknown, -1));
     }
 }
 
