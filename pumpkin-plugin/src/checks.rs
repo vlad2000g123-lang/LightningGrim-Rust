@@ -91,36 +91,43 @@ fn ray_box_intersection_distance(
     (far >= 0.0).then_some(near.max(0.0))
 }
 
-fn cursor_hits_selected_face(
-    cursor: Position,
-    face: i32,
-    min: Position,
-    max: Position,
-) -> bool {
+fn cursor_hits_selected_face(cursor: Position, face: i32, min: Position, max: Position) -> bool {
     const FACE_EPSILON: f64 = 0.04;
     let within = |value: f64, low: f64, high: f64| {
         value >= low - FACE_EPSILON && value <= high + FACE_EPSILON
     };
 
     match face {
-        0 => (cursor.1 - min.1).abs() <= FACE_EPSILON
-            && within(cursor.0, min.0, max.0)
-            && within(cursor.2, min.2, max.2),
-        1 => (cursor.1 - max.1).abs() <= FACE_EPSILON
-            && within(cursor.0, min.0, max.0)
-            && within(cursor.2, min.2, max.2),
-        2 => (cursor.2 - min.2).abs() <= FACE_EPSILON
-            && within(cursor.0, min.0, max.0)
-            && within(cursor.1, min.1, max.1),
-        3 => (cursor.2 - max.2).abs() <= FACE_EPSILON
-            && within(cursor.0, min.0, max.0)
-            && within(cursor.1, min.1, max.1),
-        4 => (cursor.0 - min.0).abs() <= FACE_EPSILON
-            && within(cursor.1, min.1, max.1)
-            && within(cursor.2, min.2, max.2),
-        5 => (cursor.0 - max.0).abs() <= FACE_EPSILON
-            && within(cursor.1, min.1, max.1)
-            && within(cursor.2, min.2, max.2),
+        0 => {
+            (cursor.1 - min.1).abs() <= FACE_EPSILON
+                && within(cursor.0, min.0, max.0)
+                && within(cursor.2, min.2, max.2)
+        }
+        1 => {
+            (cursor.1 - max.1).abs() <= FACE_EPSILON
+                && within(cursor.0, min.0, max.0)
+                && within(cursor.2, min.2, max.2)
+        }
+        2 => {
+            (cursor.2 - min.2).abs() <= FACE_EPSILON
+                && within(cursor.0, min.0, max.0)
+                && within(cursor.1, min.1, max.1)
+        }
+        3 => {
+            (cursor.2 - max.2).abs() <= FACE_EPSILON
+                && within(cursor.0, min.0, max.0)
+                && within(cursor.1, min.1, max.1)
+        }
+        4 => {
+            (cursor.0 - min.0).abs() <= FACE_EPSILON
+                && within(cursor.1, min.1, max.1)
+                && within(cursor.2, min.2, max.2)
+        }
+        5 => {
+            (cursor.0 - max.0).abs() <= FACE_EPSILON
+                && within(cursor.1, min.1, max.1)
+                && within(cursor.2, min.2, max.2)
+        }
         _ => false,
     }
 }
@@ -669,11 +676,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         f64::from(clicked_position.y),
                         f64::from(clicked_position.z),
                     );
-                    let block_max = (
-                        block_min.0 + 1.0,
-                        block_min.1 + 1.0,
-                        block_min.2 + 1.0,
-                    );
+                    let block_max = (block_min.0 + 1.0, block_min.1 + 1.0, block_min.2 + 1.0);
                     let eye_inside = eye.0 >= block_min.0
                         && eye.0 <= block_max.0
                         && eye.1 >= block_min.1
@@ -682,11 +685,9 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         && eye.2 <= block_max.2;
 
                     if !eye_inside {
-                        let current_rotation =
-                            (event.player.get_yaw(), event.player.get_pitch());
-                        let previous_rotation = self
-                            .state
-                            .with_player(&name, |state| state.last_rotation);
+                        let current_rotation = (event.player.get_yaw(), event.player.get_pitch());
+                        let previous_rotation =
+                            self.state.with_player(&name, |state| state.last_rotation);
                         let mut rotations = vec![current_rotation];
                         if let Some(previous) = previous_rotation {
                             if previous != current_rotation {
@@ -703,13 +704,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                             .unwrap_or(4.5);
                         let rotation_hit = rotations.into_iter().any(|(yaw, pitch)| {
                             let direction = look_direction(yaw, pitch);
-                            ray_box_intersection_distance(
-                                eye,
-                                direction,
-                                block_min,
-                                block_max,
-                            )
-                            .is_some_and(|distance| distance <= reach + 0.15)
+                            ray_box_intersection_distance(eye, direction, block_min, block_max)
+                                .is_some_and(|distance| distance <= reach + 0.15)
                         });
 
                         if !rotation_hit {
@@ -1864,7 +1860,12 @@ mod placement_geometry_tests {
 
     #[test]
     fn unknown_faces_never_match() {
-        assert!(!cursor_hits_selected_face((0.5, 0.0, 0.5), 255, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)));
+        assert!(!cursor_hits_selected_face(
+            (0.5, 0.0, 0.5),
+            255,
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.0)
+        ));
     }
 }
 
