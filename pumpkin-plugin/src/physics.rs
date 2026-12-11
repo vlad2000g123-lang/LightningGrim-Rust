@@ -284,7 +284,7 @@ fn water_candidates(
         let normalized = normalize_input(*input, input_multiplier);
         for friction in frictions {
             for swim_speed in swim_speeds {
-                let (input_x, input_z) = rotate_input(normalized, yaw, *swim_speed);
+                let (input_x, input_z) = rotate_input(normalized, yaw, swim_speed);
                 let x = previous_velocity.0 * friction + input_x;
                 let z = previous_velocity.2 * friction + input_z;
 
