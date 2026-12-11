@@ -591,7 +591,10 @@ fn has_ground_support(player: &Player, position: Position) -> Option<bool> {
     let world = entity.get_world();
     for x in start_x..=end_x {
         for z in start_z..=end_z {
-            if world.get_chunk(x.div_euclid(16), z.div_euclid(16)).is_none() {
+            if world
+                .get_chunk(x.div_euclid(16), z.div_euclid(16))
+                .is_none()
+            {
                 return None;
             }
 
