@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{
-    Server,
+    Attribute, Server,
     common::{BlockPos, ClickType, EntityPose, GameMode},
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
@@ -89,6 +89,15 @@ fn ray_box_intersection_distance(
     }
 
     (far >= 0.0).then_some(near.max(0.0))
+}
+
+fn point_aabb_distance(point: Position, min: Position, max: Position) -> f64 {
+    let closest = (
+        point.0.clamp(min.0, max.0),
+        point.1.clamp(min.1, max.1),
+        point.2.clamp(min.2, max.2),
+    );
+    distance(point, closest)
 }
 
 fn horizontal_distance(from: Position, to: Position) -> f64 {
@@ -1320,11 +1329,61 @@ impl EventHandler<BlockBreakEvent> for BlockBreakChecks {
     fn handle(
         &self,
         _server: Server,
-        event: EventData<BlockBreakEvent>,
+        mut event: EventData<BlockBreakEvent>,
     ) -> EventData<BlockBreakEvent> {
         if let Some(player) = event.player.as_ref() {
             let name = player.get_name();
             if !self.state.is_bedrock(&name) {
+                let player_entity = player.as_entity();
+                let eye = player_entity.get_eye_position();
+                let world = player.get_world();
+                let block_state = world.get_block_state(event.block_pos);
+                let base = (
+                    f64::from(event.block_pos.x),
+                    f64::from(event.block_pos.y),
+                    f64::from(event.block_pos.z),
+                );
+
+                let mut closest_distance = f64::INFINITY;
+                for shape in &block_state.collision_shapes {
+                    let min = (
+                        base.0 + shape.min.0,
+                        base.1 + shape.min.1,
+                        base.2 + shape.min.2,
+                    );
+                    let max = (
+                        base.0 + shape.max.0,
+                        base.1 + shape.max.1,
+                        base.2 + shape.max.2,
+                    );
+                    closest_distance = closest_distance.min(point_aabb_distance(eye, min, max));
+                }
+
+                // Non-solid blocks can have no collision shapes but remain breakable.
+                if !closest_distance.is_finite() {
+                    closest_distance = point_aabb_distance(
+                        eye,
+                        base,
+                        (base.0 + 1.0, base.1 + 1.0, base.2 + 1.0),
+                    );
+                }
+
+                let reach = player_entity
+                    .as_living()
+                    .map(|living| living.get_attribute_value(Attribute::BlockInteractionRange))
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(4.5);
+                if closest_distance > reach + 0.15 {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "Breaking.FarBreak",
+                        "block break was beyond the player's server interaction range",
+                    );
+                    return event;
+                }
+
                 let count = self.state.with_player(&name, |state| {
                     PlayerState::push_time(&mut state.break_times, Instant::now())
                 });
@@ -1632,6 +1691,34 @@ mod reach_geometry_tests {
             (0.5, 2.0, 4.0),
         );
         assert_eq!(hit, Some(0.0));
+    }
+}
+
+#[cfg(test)]
+mod breaking_geometry_tests {
+    use super::point_aabb_distance;
+
+    #[test]
+    fn point_inside_block_has_zero_distance() {
+        assert_eq!(
+            point_aabb_distance((0.5, 0.5, 0.5), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            0.0
+        );
+    }
+
+    #[test]
+    fn point_outside_block_uses_nearest_aabb_point() {
+        assert!(
+            (point_aabb_distance((2.0, 0.5, 0.5), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)) - 1.0)
+                .abs()
+                < 1.0e-9
+        );
+        assert!(
+            (point_aabb_distance((2.0, 2.0, 2.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+                - 3.0_f64.sqrt())
+                .abs()
+                < 1.0e-9
+        );
     }
 }
 
