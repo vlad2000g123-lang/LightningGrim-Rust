@@ -808,8 +808,9 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
 #[cfg(test)]
 mod tests {
     use super::{
-        Aabb, MovementInput, block_slipperiness, clip_axis, horizontal_error, input_from_bits,
-        movement_candidates, normalize_input, resolve_collision, rotate_input, uncertain_inputs,
+        Aabb, MovementInput, MovementMode, block_slipperiness, clip_axis, elytra_candidate,
+        finite_position, horizontal_error, input_from_bits, look_vector, movement_candidates,
+        normalize_input, resolve_collision, rotate_input, special_candidates, uncertain_inputs,
     };
 
     #[test]
