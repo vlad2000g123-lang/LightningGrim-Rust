@@ -273,6 +273,10 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             ServerboundPacket::Java(JavaServerboundPacket::SAttack(_)) => {
                 self.track_attack(&name, now);
             }
+
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerAction(packet)) => {
+                self.check_dig_action(&name, packet.status, packet.position, packet.face, now, &mut event.cancelled);
+            }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 let (x, y, z) = packet.cursor_pos;
                 if !(0..=5).contains(&packet.face)
@@ -316,6 +320,96 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+
+    fn check_dig_action(
+        &self,
+        player: &str,
+        status: i32,
+        position: (i32, i32, i32),
+        face: u8,
+        now: Instant,
+        cancelled: &mut bool,
+    ) {
+        // Pumpkin normalizes the Java 26.3 action ordinal before exposing the
+        // packet in its v0.1 WIT API. Only digging actions use a block face.
+        if matches!(status, 0 | 1 | 2 | 8) && face > 5 {
+            *cancelled = true;
+            report(
+                &self.state,
+                player,
+                "BadPackets.InvalidDigFace",
+                "digging packet used an invalid block face",
+            );
+            return;
+        }
+
+        match status {
+            // StartedDigging.
+            0 => self.state.with_player(player, |state| {
+                state.active_dig = Some((position, now));
+            }),
+            // CancelledDigging.
+            1 => {
+                let previous = self
+                    .state
+                    .with_player(player, |state| state.active_dig.take());
+                if previous.is_some_and(|(started_at, _)| started_at != position) {
+                    report(
+                        &self.state,
+                        player,
+                        "PacketOrder.DigCancelMismatch",
+                        "cancelled-digging position did not match the active dig target",
+                    );
+                }
+            }
+            // FinishedDigging.
+            2 => {
+                let previous = self
+                    .state
+                    .with_player(player, |state| state.active_dig.take());
+                if let Some((started_at, started_time)) = previous {
+                    if started_at != position {
+                        report(
+                            &self.state,
+                            player,
+                            "Breaking.WrongBreak",
+                            "finished-digging target differed from the active dig target",
+                        );
+                    } else if now.saturating_duration_since(started_time)
+                        < std::time::Duration::from_millis(35)
+                    {
+                        // This remains alert-only: exact break speed depends on block hardness,
+                        // tool, effects, game mode and client protocol version.
+                        report(
+                            &self.state,
+                            player,
+                            "Breaking.FastBreak",
+                            "start/finish digging interval was below 35 ms",
+                        );
+                    }
+                }
+            }
+            // 26.3 ChangeDestroyDirection.
+            8 => {
+                let matches_active = self.state.with_player(player, |state| {
+                    state
+                        .active_dig
+                        .is_some_and(|(started_at, _)| started_at == position)
+                });
+                if !matches_active {
+                    report(
+                        &self.state,
+                        player,
+                        "PacketOrder.DigDirection",
+                        "change-destroy-direction did not match an active dig",
+                    );
+                }
+            }
+            // Drop, use-item release, swap, spear jab: not digging state transitions.
+            _ => {}
+        }
+    }
+
     fn check_position(
         &self,
         player: &str,

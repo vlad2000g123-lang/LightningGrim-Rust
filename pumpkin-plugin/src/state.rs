@@ -21,6 +21,7 @@ pub(crate) struct PlayerState {
     pub(crate) sprint_toggle_times: VecDeque<Instant>,
     pub(crate) outstanding_keepalives: HashSet<i64>,
     pub(crate) keepalive_tracking_started: bool,
+    pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     violation_levels: HashMap<&'static str, u32>,
     last_alerts: HashMap<&'static str, Instant>,
 }
