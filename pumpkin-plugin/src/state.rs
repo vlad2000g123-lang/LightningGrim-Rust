@@ -66,6 +66,9 @@ pub(crate) struct PlayerState {
     pub(crate) sprint_action_seen: bool,
     pub(crate) sneak_action_seen: bool,
     pub(crate) player_input_seen: bool,
+    pub(crate) swing_seen_in_tick: bool,
+    pub(crate) block_break_seen_in_tick: bool,
+    pub(crate) last_broken_block_in_tick: Option<(i32, i32, i32)>,
     violation_levels: HashMap<&'static str, u32>,
     last_alerts: HashMap<&'static str, Instant>,
 }
@@ -178,6 +181,33 @@ impl PlayerState {
         let expected = self.last_sequence.map_or(1, |last| last.wrapping_add(1));
         self.last_sequence = Some(sequence);
         Some(sequence != expected)
+    }
+
+    pub(crate) fn record_swing(&mut self) {
+        self.swing_seen_in_tick = true;
+    }
+
+    /// Records a server-confirmed block break and returns whether another block
+    /// position was already broken in the same client tick.
+    pub(crate) fn record_block_break(&mut self, position: (i32, i32, i32)) -> bool {
+        let multi_break = self
+            .last_broken_block_in_tick
+            .is_some_and(|previous| previous != position);
+        self.last_broken_block_in_tick = Some(position);
+        self.block_break_seen_in_tick = true;
+        multi_break
+    }
+
+    /// Closes one client tick and returns whether a confirmed break lacked a swing.
+    pub(crate) fn finish_client_tick(&mut self) -> bool {
+        let no_swing = self.block_break_seen_in_tick && !self.swing_seen_in_tick;
+        self.swing_seen_in_tick = false;
+        self.block_break_seen_in_tick = false;
+        self.last_broken_block_in_tick = None;
+        self.player_input_seen = false;
+        self.sprint_action_seen = false;
+        self.sneak_action_seen = false;
+        no_swing
     }
 
     pub(crate) fn observe_sprint_state(&mut self, sprinting: bool) -> bool {
@@ -509,6 +539,28 @@ mod tests {
         assert!(!state.observe_sneak_state(true));
         assert!(state.observe_sneak_state(true));
         assert!(!state.observe_sneak_state(false));
+    }
+
+    #[test]
+    fn finish_tick_flags_confirmed_break_without_swing() {
+        let mut state = PlayerState::default();
+        state.record_block_break((1, 64, 1));
+        assert!(state.finish_client_tick());
+        assert!(!state.finish_client_tick());
+
+        state.record_swing();
+        state.record_block_break((2, 64, 2));
+        assert!(!state.finish_client_tick());
+    }
+
+    #[test]
+    fn record_block_break_detects_different_positions_in_one_tick() {
+        let mut state = PlayerState::default();
+        assert!(!state.record_block_break((1, 64, 1)));
+        assert!(!state.record_block_break((1, 64, 1)));
+        assert!(state.record_block_break((2, 64, 1)));
+        state.finish_client_tick();
+        assert!(!state.record_block_break((2, 64, 1)));
     }
 
     #[test]
