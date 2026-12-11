@@ -560,7 +560,6 @@ impl PacketChecks {
     }
 }
 
-
 fn has_ground_support(player: &Player, position: Position) -> Option<bool> {
     if !finite_position(position) || position.1 < -2048.0 || position.1 > 4096.0 {
         return None;
