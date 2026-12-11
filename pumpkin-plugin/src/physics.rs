@@ -192,6 +192,10 @@ fn horizontal_error(actual: Position, predicted: Position) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
+fn vertical_error(actual: Position, predicted: Position) -> f64 {
+    (actual.1 - predicted.1).abs()
+}
+
 fn movement_candidates(
     previous_velocity: Position,
     inputs: &[MovementInput],
@@ -716,23 +720,32 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             to.2 - previous_position.2,
         );
 
-        let mut best_error = f64::MAX;
+        let mut best_score = f64::MAX;
+        let mut best_horizontal_error = f64::MAX;
+        let mut best_vertical_error = f64::MAX;
         let mut best_velocity = actual;
         for candidate in candidates {
             // Different Minecraft versions use different collision axis orders.
             // Evaluate all three common orders and retain the closest legal path.
             for order in [[1, 0, 2], [0, 1, 2], [2, 1, 0]] {
                 let resolved = resolve_collision(start_box, candidate, &shapes, order);
-                let error = horizontal_error(actual, resolved);
-                if error < best_error {
-                    best_error = error;
+                let horizontal = horizontal_error(actual, resolved);
+                let vertical = vertical_error(actual, resolved);
+                // Grim tracks horizontal and vertical uncertainty separately. A
+                // weighted score selects the best candidate; the final envelope
+                // below still applies distinct horizontal and vertical limits.
+                let score = horizontal + vertical * 0.75;
+                if score < best_score {
+                    best_score = score;
+                    best_horizontal_error = horizontal;
+                    best_vertical_error = vertical;
                     best_velocity = resolved;
                 }
             }
         }
 
         let has_recent_input = known_input.is_some();
-        let mismatch_limit = match mode {
+        let horizontal_limit = match mode {
             MovementMode::Ground => {
                 if has_recent_input {
                     MOVEMENT_OFFSET_ALERT * 0.82
@@ -746,7 +759,16 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             MovementMode::Lava => 0.40,
             MovementMode::Elytra => 0.55,
         };
-        let new_streak = if best_error > mismatch_limit {
+        let vertical_limit = match mode {
+            MovementMode::Ground if on_ground => 0.28,
+            MovementMode::Ground => 0.42,
+            MovementMode::Water => 0.60,
+            MovementMode::Lava => 0.60,
+            MovementMode::Elytra => 0.75,
+        };
+        let movement_mismatch = best_horizontal_error > horizontal_limit
+            || best_vertical_error > vertical_limit;
+        let new_streak = if movement_mismatch {
             prior_streak.saturating_add(1)
         } else {
             0
@@ -757,7 +779,7 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             state.physics_last_at = Some(now);
             // Carry the observed movement forward after a mismatch. This lets
             // knockback and other external velocity changes re-seed the model.
-            state.physics_velocity = Some(if best_error > mismatch_limit {
+            state.physics_velocity = Some(if movement_mismatch {
                 actual
             } else {
                 best_velocity
@@ -770,6 +792,8 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
                 state.record_violation(
                     if using_item {
                         "NoSlow.NoSlow"
+                    } else if best_vertical_error > vertical_limit {
+                        "Movement.VerticalPrediction"
                     } else {
                         "Movement.Prediction"
                     },
@@ -781,7 +805,8 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
                     tracing::warn!(
                         target: "lightninggrim::checks",
                         player = %player_name,
-                        offset = best_error,
+                        horizontal_offset = best_horizontal_error,
+                        vertical_offset = best_vertical_error,
                         input_known = has_recent_input,
                         samples = new_streak,
                         violations = level,
@@ -791,11 +816,12 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
                     tracing::warn!(
                         target: "lightninggrim::checks",
                         player = %player_name,
-                        offset = best_error,
+                        horizontal_offset = best_horizontal_error,
+                        vertical_offset = best_vertical_error,
                         input_known = has_recent_input,
                         samples = new_streak,
                         violations = level,
-                        "Movement prediction offset exceeded the conservative ground/air envelope"
+                        "Movement prediction offset exceeded the conservative horizontal or vertical envelope"
                     );
                 }
             }
@@ -810,8 +836,15 @@ mod tests {
     use super::{
         Aabb, MovementInput, MovementMode, block_slipperiness, clip_axis, elytra_candidate,
         finite_position, horizontal_error, input_from_bits, look_vector, movement_candidates,
+        vertical_error,
         normalize_input, resolve_collision, rotate_input, special_candidates, uncertain_inputs,
     };
+
+    #[test]
+    fn vertical_error_is_checked_separately_from_horizontal_offset() {
+        assert!((vertical_error((0.0, 1.0, 0.0), (0.0, 1.3, 0.0)) - 0.3).abs() < 1.0e-9);
+        assert_eq!(vertical_error((4.0, 1.0, 2.0), (4.0, 1.0, 2.0)), 0.0);
+    }
 
     #[test]
     fn known_input_bits_map_to_forward_and_left() {
