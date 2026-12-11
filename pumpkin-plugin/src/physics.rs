@@ -29,11 +29,7 @@ impl Aabb {
     fn from_player(position: Position, width: f64, height: f64) -> Self {
         let half_width = width * 0.5;
         Self {
-            min: (
-                position.0 - half_width,
-                position.1,
-                position.2 - half_width,
-            ),
+            min: (position.0 - half_width, position.1, position.2 - half_width),
             max: (
                 position.0 + half_width,
                 position.1 + height,
@@ -209,11 +205,7 @@ fn movement_candidates(
     jump_options: &[bool],
     sprinting: bool,
 ) -> Vec<Position> {
-    let friction = if on_ground {
-        slipperiness * 0.91
-    } else {
-        0.91
-    };
+    let friction = if on_ground { slipperiness * 0.91 } else { 0.91 };
 
     // Grim supports both the pre-1.14 and modern ground acceleration formulas.
     // The client protocol is not exposed by Pumpkin's Player resource, so both
@@ -258,7 +250,12 @@ fn movement_candidates(
     candidates
 }
 
-fn collect_collision_shapes(player: &Player, position: Position, width: f64, height: f64) -> Option<Vec<Aabb>> {
+fn collect_collision_shapes(
+    player: &Player,
+    position: Position,
+    width: f64,
+    height: f64,
+) -> Option<Vec<Aabb>> {
     if !finite_position(position)
         || position.0.abs() > MAX_WORLD_COORDINATE
         || position.2.abs() > MAX_WORLD_COORDINATE
@@ -281,7 +278,10 @@ fn collect_collision_shapes(player: &Player, position: Position, width: f64, hei
     let mut shapes = Vec::new();
     for x in min_x..=max_x {
         for z in min_z..=max_z {
-            if world.get_chunk(x.div_euclid(16), z.div_euclid(16)).is_none() {
+            if world
+                .get_chunk(x.div_euclid(16), z.div_euclid(16))
+                .is_none()
+            {
                 return None;
             }
             for y in min_y..=max_y {
@@ -408,7 +408,8 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             ))
         });
 
-        let Some((previous_position, previous_velocity, known_input, prior_streak)) = snapshot else {
+        let Some((previous_position, previous_velocity, known_input, prior_streak)) = snapshot
+        else {
             return event;
         };
 
@@ -628,7 +629,11 @@ mod tests {
             &[false],
             false,
         );
-        assert!(candidates.iter().any(|candidate| (candidate.2 - 0.1 * 0.98).abs() < 1.0e-8));
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| (candidate.2 - 0.1 * 0.98).abs() < 1.0e-8)
+        );
     }
 
     #[test]
@@ -649,7 +654,11 @@ mod tests {
             &[false],
             true,
         );
-        assert!(candidates.iter().any(|candidate| (candidate.2 - 0.025_999_999 * 0.98).abs() < 1.0e-8));
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| (candidate.2 - 0.025_999_999 * 0.98).abs() < 1.0e-8)
+        );
     }
 
     #[test]
