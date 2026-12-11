@@ -7,17 +7,18 @@ mod checks;
 mod state;
 
 use pumpkin_plugin_api::{
-    Context, Plugin, PluginMetadata, Result, register_plugin,
+    Context, Plugin, PluginMetadata, Result,
     events::{
-        BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent,
-        PacketSentEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
-        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
+        BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent, PacketSentEvent,
+        PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
+        PlayerTeleportEvent, PlayerToggleSprintEvent,
     },
+    register_plugin,
 };
 
 use checks::{
-    BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, MovementChecks,
-    PacketChecks, PacketOrderChecks, PlayerCleanup, SprintChecks, TeleportReset,
+    BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, MovementChecks, PacketChecks,
+    PacketOrderChecks, PlayerCleanup, SprintChecks, TeleportReset,
 };
 use state::SharedState;
 

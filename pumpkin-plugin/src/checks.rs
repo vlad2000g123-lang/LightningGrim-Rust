@@ -3,10 +3,10 @@ use std::time::Instant;
 use pumpkin_plugin_api::{
     Server,
     events::{
-        BlockBreakEvent, BlockPlaceEvent, EventData, EventHandler, PacketReceivedEvent,
-        PacketSentEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
-        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
-        ClientboundPacket, JavaClientboundPacket, JavaServerboundPacket,
+        BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
+        JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
+        PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
+        PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
     },
     wit::pumpkin::plugin::event::EntityInteractionAction,
 };
@@ -47,8 +47,9 @@ fn horizontal_distance(from: Position, to: Position) -> f64 {
 
 fn report(state: &SharedState, player: &str, check: &'static str, detail: &str) {
     let now = Instant::now();
-    let (level, should_alert) =
-        state.with_player(player, |player_state| player_state.record_violation(check, now));
+    let (level, should_alert) = state.with_player(player, |player_state| {
+        player_state.record_violation(check, now)
+    });
     if should_alert {
         tracing::warn!(
             target: "lightninggrim::checks",
@@ -83,7 +84,12 @@ impl EventHandler<PlayerMoveEvent> for MovementChecks {
 
         if !finite_position(from) || !finite_position(to) {
             event.cancelled = true;
-            report(&self.state, &name, "BadPackets.InvalidPosition", "non-finite coordinates");
+            report(
+                &self.state,
+                &name,
+                "BadPackets.InvalidPosition",
+                "non-finite coordinates",
+            );
             return event;
         }
 
@@ -468,7 +474,8 @@ impl EventHandler<PlayerInteractEntityEvent> for CombatChecks {
         }
 
         if let Some(hit) = player_entity.ray_trace_entity(6.0) {
-            if hit.entity.get_id() as i32 == event.entity_id && hit.distance > MAX_INTERACT_DISTANCE {
+            if hit.entity.get_id() as i32 == event.entity_id && hit.distance > MAX_INTERACT_DISTANCE
+            {
                 event.cancelled = true;
                 report(
                     &self.state,

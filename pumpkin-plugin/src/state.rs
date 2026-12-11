@@ -37,11 +37,7 @@ impl PlayerState {
         queue.len()
     }
 
-    pub(crate) fn push_distance(
-        &mut self,
-        now: Instant,
-        distance: f64,
-    ) -> f64 {
+    pub(crate) fn push_distance(&mut self, now: Instant, distance: f64) -> f64 {
         self.movement_distances.push_back((now, distance));
         while self
             .movement_distances
@@ -56,11 +52,7 @@ impl PlayerState {
             .sum()
     }
 
-    pub(crate) fn record_violation(
-        &mut self,
-        check: &'static str,
-        now: Instant,
-    ) -> (u32, bool) {
+    pub(crate) fn record_violation(&mut self, check: &'static str, now: Instant) -> (u32, bool) {
         let level = self.violation_levels.entry(check).or_default();
         *level = level.saturating_add(1);
 
