@@ -235,6 +235,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.state.with_player(&name, |state| {
                     state.sprint_action_seen = false;
                     state.sneak_action_seen = false;
+                    state.player_input_seen = false;
+                    state.no_position_ticks = 0;
                 });
                 self.check_timer(&name, now);
                 if self.check_position(
@@ -257,10 +259,26 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
-                self.state.with_player(&name, |state| {
+                let in_vehicle = event.player.as_entity().get_vehicle().is_some();
+                let no_position_ticks = self.state.with_player(&name, |state| {
                     state.sprint_action_seen = false;
                     state.sneak_action_seen = false;
+                    state.player_input_seen = false;
+                    if in_vehicle {
+                        state.no_position_ticks = 0;
+                    } else {
+                        state.no_position_ticks = state.no_position_ticks.saturating_add(1);
+                    }
+                    state.no_position_ticks
                 });
+                if no_position_ticks > 20 {
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidPosition",
+                        "sent more than 20 rotation-only movement updates without a position update",
+                    );
+                }
                 self.check_timer(&name, now);
                 if !valid_rotation(packet.yaw, packet.pitch) {
                     event.cancelled = true;
@@ -462,6 +480,19 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 }
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerAction(packet)) => {
+                match packet.status {
+                    0 | 2 => self.check_sequence(&name, packet.sequence, &mut event.cancelled),
+                    1 if packet.sequence != 0 => {
+                        event.cancelled = true;
+                        report(
+                            &self.state,
+                            &name,
+                            "BadPackets.UnexpectedSequence",
+                            "cancelled-digging packet used a non-zero sequence ID",
+                        );
+                    }
+                    _ => {}
+                }
                 self.check_dig_action(
                     &name,
                     packet.status,
@@ -472,6 +503,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 );
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItem(packet)) => {
+                self.check_sequence(&name, packet.sequence, &mut event.cancelled);
                 if !(0..=1).contains(&packet.hand) || !valid_rotation(packet.yaw, packet.pitch) {
                     event.cancelled = true;
                     report(
@@ -499,6 +531,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 });
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
+                self.check_sequence(&name, packet.sequence, &mut event.cancelled);
                 let (x, y, z) = packet.cursor_pos;
                 if !(0..=1).contains(&packet.hand)
                     || !(0..=5).contains(&packet.face)
@@ -517,6 +550,13 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         "block-use face or cursor position was invalid",
                     );
                 }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SClientTickEnd) => {
+                self.state.with_player(&name, |state| {
+                    state.player_input_seen = false;
+                    state.sprint_action_seen = false;
+                    state.sneak_action_seen = false;
+                });
             }
             ServerboundPacket::Java(JavaServerboundPacket::SKeepAlive(packet)) => {
                 let confirmation = self.state.with_player(&name, |state| {
@@ -549,6 +589,20 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+    fn check_sequence(&self, player: &str, sequence: i32, cancelled: &mut bool) {
+        let mismatch =
+            self.state.with_player(player, |state| state.observe_sequence(sequence));
+        if mismatch == Some(true) {
+            *cancelled = true;
+            report(
+                &self.state,
+                player,
+                "BadPackets.UnexpectedSequence",
+                "block or item action sequence ID was not the next expected value",
+            );
+        }
+    }
+
     fn check_aim_rotation(&self, player: &Player, name: &str, yaw: f32, pitch: f32) {
         let now = Instant::now();
         let in_vehicle = player.as_entity().get_vehicle().is_some();
