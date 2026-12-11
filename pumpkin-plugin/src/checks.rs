@@ -5,8 +5,8 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
-        PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
-        PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
+        PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
+        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
     },
     wit::pumpkin::plugin::event::EntityInteractionAction,
 };
@@ -424,7 +424,6 @@ impl EventHandler<PacketSentEvent> for PacketOrderChecks {
         event
     }
 }
-
 
 pub(crate) struct AnimationChecks {
     pub(crate) state: SharedState,
