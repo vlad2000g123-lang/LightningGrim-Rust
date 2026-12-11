@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{
     Server,
-    common::{BlockPos, EntityPose},
+    common::{BlockPos, EntityPose, GameMode},
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
@@ -214,6 +214,10 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 
         match &event.packet {
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPosition(packet)) => {
+                self.state.with_player(&name, |state| {
+                    state.sprint_action_seen = false;
+                    state.sneak_action_seen = false;
+                });
                 self.check_timer(&name, now);
                 if self.check_position(&name, packet.position, packet.collision, None) {
                     event.cancelled = true;
@@ -227,6 +231,10 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPositionRotation(packet)) => {
+                self.state.with_player(&name, |state| {
+                    state.sprint_action_seen = false;
+                    state.sneak_action_seen = false;
+                });
                 self.check_timer(&name, now);
                 if self.check_position(
                     &name,
@@ -248,6 +256,10 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
+                self.state.with_player(&name, |state| {
+                    state.sprint_action_seen = false;
+                    state.sneak_action_seen = false;
+                });
                 self.check_timer(&name, now);
                 if !valid_rotation(packet.yaw, packet.pitch) {
                     event.cancelled = true;
@@ -304,6 +316,17 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             }
 
             ServerboundPacket::Java(JavaServerboundPacket::SSetHeldItem(packet)) => {
+                if !(0..=8).contains(&packet.slot) {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.OOBSlot",
+                        "held hotbar slot was outside the protocol range 0..=8",
+                    );
+                    return event;
+                }
+
                 let duplicate = self.state.with_player(&name, |state| {
                     let duplicate = state.last_held_slot == Some(packet.slot);
                     state.last_held_slot = Some(packet.slot);
@@ -319,6 +342,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 }
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerCommand(packet)) => {
+                use pumpkin_plugin_api::java_packets::Action;
+
                 let own_entity_id = event.player.as_entity().get_id() as i32;
                 if packet.entity_id != own_entity_id {
                     event.cancelled = true;
@@ -328,16 +353,120 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         "BadPackets.EntityActionId",
                         "player-command packet referenced an entity other than the sender",
                     );
-                } else if matches!(
-                    packet.action,
-                    pumpkin_plugin_api::java_packets::Action::LeaveBed
-                ) && event.player.as_entity().get_pose() != EntityPose::Sleeping
-                {
+                    return event;
+                }
+
+                match packet.action {
+                    Action::LeaveBed
+                        if event.player.as_entity().get_pose() != EntityPose::Sleeping =>
+                    {
+                        report(
+                            &self.state,
+                            &name,
+                            "BadPackets.WakeNotSleeping",
+                            "attempted to leave a bed while the player was not sleeping",
+                        );
+                    }
+                    Action::StartSprinting | Action::StopSprinting => {
+                        let sprinting = matches!(packet.action, Action::StartSprinting);
+                        let (duplicate_state, duplicate_action) =
+                            self.state.with_player(&name, |state| {
+                                let duplicate_state = state.observe_sprint_state(sprinting);
+                                let duplicate_action = state.sprint_action_seen;
+                                state.sprint_action_seen = true;
+                                (duplicate_state, duplicate_action)
+                            });
+                        if duplicate_state {
+                            report(
+                                &self.state,
+                                &name,
+                                "BadPackets.DuplicateSprint",
+                                "sent a sprint state transition that repeated the current state",
+                            );
+                        }
+                        if duplicate_action {
+                            report(
+                                &self.state,
+                                &name,
+                                "BadPackets.ExtraSprintAction",
+                                "sent multiple sprint actions before the next movement update",
+                            );
+                        }
+                    }
+                    Action::StartSneaking | Action::StopSneaking => {
+                        let sneaking = matches!(packet.action, Action::StartSneaking);
+                        let (duplicate_state, duplicate_action) =
+                            self.state.with_player(&name, |state| {
+                                let duplicate_state = state.observe_sneak_state(sneaking);
+                                let duplicate_action = state.sneak_action_seen;
+                                state.sneak_action_seen = true;
+                                (duplicate_state, duplicate_action)
+                            });
+                        if duplicate_state {
+                            report(
+                                &self.state,
+                                &name,
+                                "BadPackets.DuplicateSneak",
+                                "sent a sneak state transition that repeated the current state",
+                            );
+                        }
+                        if duplicate_action {
+                            report(
+                                &self.state,
+                                &name,
+                                "BadPackets.ExtraSneakAction",
+                                "sent multiple sneak actions before the next movement update",
+                            );
+                        }
+                    }
+                    Action::StartHorseJump
+                        if !(-100..=100).contains(&packet.jump_boost) =>
+                    {
+                        event.cancelled = true;
+                        report(
+                            &self.state,
+                            &name,
+                            "BadPackets.InvalidHorseJump",
+                            "horse jump boost was outside -100..=100",
+                        );
+                    }
+                    Action::StopHorseJump | Action::OpenVehicleInventory
+                    | Action::StartSprinting | Action::StopSprinting
+                    | Action::StartSneaking | Action::StopSneaking
+                        if packet.jump_boost != 0 =>
+                    {
+                        event.cancelled = true;
+                        report(
+                            &self.state,
+                            &name,
+                            "BadPackets.InvalidHorseJump",
+                            "non-jump entity action carried a non-zero horse jump boost",
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerAbilities(packet)) => {
+                let claims_flying = packet.flags & 0x02 != 0;
+                let may_fly = event.player.get_abilities().allow_flying;
+                if claims_flying && !may_fly {
+                    event.cancelled = true;
                     report(
                         &self.state,
                         &name,
-                        "BadPackets.WakeNotSleeping",
-                        "attempted to leave a bed while the player was not sleeping",
+                        "BadPackets.SpoofedAbilities",
+                        "client claimed to be flying while the server does not allow flight",
+                    );
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SSpectateEntity(_)) => {
+                if event.player.get_gamemode() != GameMode::Spectator {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidSpectate",
+                        "sent a spectate packet while not in spectator mode",
                     );
                 }
             }
@@ -351,7 +480,28 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                     &mut event.cancelled,
                 );
             }
-            ServerboundPacket::Java(JavaServerboundPacket::SUseItem(_)) => {
+            ServerboundPacket::Java(JavaServerboundPacket::SUseItem(packet)) => {
+                if !(0..=1).contains(&packet.hand) || !valid_rotation(packet.yaw, packet.pitch) {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidUseItem",
+                        "use-item packet contained an invalid hand or rotation",
+                    );
+                } else {
+                    let rotation_mismatch = self.state.with_player(&name, |state| {
+                        state.item_use_rotation_mismatch(packet.yaw, packet.pitch, now)
+                    });
+                    if rotation_mismatch {
+                        report(
+                            &self.state,
+                            &name,
+                            "BadPackets.UseItemRotationMismatch",
+                            "use-item packet rotation differed from the movement rotation in the same tick",
+                        );
+                    }
+                }
                 self.state.with_player(&name, |state| {
                     state.using_item = true;
                     state.using_item_since = Some(now);
@@ -359,7 +509,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 let (x, y, z) = packet.cursor_pos;
-                if !(0..=5).contains(&packet.face)
+                if !(0..=1).contains(&packet.hand)
+                    || !(0..=5).contains(&packet.face)
                     || !x.is_finite()
                     || !y.is_finite()
                     || !z.is_finite()
