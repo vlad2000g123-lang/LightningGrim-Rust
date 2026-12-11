@@ -356,6 +356,20 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                     return event;
                 }
 
+                let starts_horse_jump = packet.action == Action::StartHorseJump;
+                if !(-100..=100).contains(&packet.jump_boost)
+                    || (!starts_horse_jump && packet.jump_boost != 0)
+                {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidHorseJump",
+                        "horse jump boost was out of range or attached to a non-jump action",
+                    );
+                    return event;
+                }
+
                 match packet.action {
                     Action::LeaveBed
                         if event.player.as_entity().get_pose() != EntityPose::Sleeping =>
@@ -418,30 +432,6 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                                 "sent multiple sneak actions before the next movement update",
                             );
                         }
-                    }
-                    Action::StartHorseJump
-                        if !(-100..=100).contains(&packet.jump_boost) =>
-                    {
-                        event.cancelled = true;
-                        report(
-                            &self.state,
-                            &name,
-                            "BadPackets.InvalidHorseJump",
-                            "horse jump boost was outside -100..=100",
-                        );
-                    }
-                    Action::StopHorseJump | Action::OpenVehicleInventory
-                    | Action::StartSprinting | Action::StopSprinting
-                    | Action::StartSneaking | Action::StopSneaking
-                        if packet.jump_boost != 0 =>
-                    {
-                        event.cancelled = true;
-                        report(
-                            &self.state,
-                            &name,
-                            "BadPackets.InvalidHorseJump",
-                            "non-jump entity action carried a non-zero horse jump boost",
-                        );
                     }
                     _ => {}
                 }
