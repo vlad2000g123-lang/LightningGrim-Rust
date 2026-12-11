@@ -1,6 +1,8 @@
 use std::time::Instant;
 
 use pumpkin_plugin_api::{
+    common::BlockPos,
+    player::Player,
     Server,
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
@@ -214,6 +216,12 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 if self.check_position(&name, packet.position, packet.collision, None) {
                     event.cancelled = true;
                 }
+                self.check_ground_claim(
+                    &event.player,
+                    packet.position,
+                    packet.collision & 0b01 != 0,
+                    &mut event.cancelled,
+                );
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPositionRotation(packet)) => {
@@ -225,6 +233,12 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 ) {
                     event.cancelled = true;
                 }
+                self.check_ground_claim(
+                    &event.player,
+                    packet.position,
+                    packet.collision & 0b01 != 0,
+                    &mut event.cancelled,
+                );
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
@@ -237,6 +251,12 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         "rotation contained invalid pitch or non-finite angles",
                     );
                 }
+                self.check_ground_claim(
+                    &event.player,
+                    event.player.get_position(),
+                    packet.ground,
+                    &mut event.cancelled,
+                );
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SInteract(packet)) => {
@@ -327,6 +347,56 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+
+    fn check_ground_claim(
+        &self,
+        player: &Player,
+        position: Position,
+        claimed_on_ground: bool,
+        cancelled: &mut bool,
+    ) {
+        if !claimed_on_ground {
+            self.state.with_player(&player.get_name(), |state| {
+                state.unsupported_ground_claims = 0;
+            });
+            return;
+        }
+
+        let name = player.get_name();
+        if self.state.is_bedrock(&name) {
+            return;
+        }
+
+        let Some(has_support) = has_ground_support(player, position) else {
+            return;
+        };
+
+        if has_support {
+            self.state.with_player(&name, |state| {
+                state.unsupported_ground_claims = 0;
+            });
+            return;
+        }
+
+        let count = self.state.with_player(&name, |state| {
+            state.unsupported_ground_claims = state.unsupported_ground_claims.saturating_add(1);
+            state.unsupported_ground_claims
+        });
+
+        report(
+            &self.state,
+            &name,
+            "GroundSpoof.NoFall",
+            "client claimed on-ground without a supporting collision shape below its feet",
+        );
+
+        // Require two consecutive unsupported claims before cancelling. This
+        // leaves room for a just-changed block to be observed by the next packet.
+        if count >= 2 {
+            *cancelled = true;
+        }
+    }
+
     fn check_dig_action(
         &self,
         player: &str,
@@ -489,6 +559,88 @@ impl PacketChecks {
             );
         }
     }
+}
+
+
+fn has_ground_support(player: &Player, position: Position) -> Option<bool> {
+    if !finite_position(position) || position.1 < -2048.0 || position.1 > 4096.0 {
+        return None;
+    }
+
+    let entity = player.as_entity();
+    if player.is_flying() || entity.get_vehicle().is_some() || !entity.has_gravity() {
+        return None;
+    }
+
+    let width = f64::from(entity.get_width());
+    if !width.is_finite() || width <= 0.0 || width > 4.0 {
+        return None;
+    }
+
+    let half_width = width * 0.5;
+    let min_x = position.0 - half_width;
+    let max_x = position.0 + half_width;
+    let min_z = position.2 - half_width;
+    let max_z = position.2 + half_width;
+
+    let start_x = min_x.floor() as i32;
+    let end_x = max_x.floor() as i32;
+    let start_z = min_z.floor() as i32;
+    let end_z = max_z.floor() as i32;
+    let start_y = (position.1 - 0.12).floor() as i32;
+    let end_y = position.1.floor() as i32;
+
+    let world = entity.get_world();
+    for x in start_x..=end_x {
+        for z in start_z..=end_z {
+            if !world.is_chunk_loaded(x.div_euclid(16), z.div_euclid(16)) {
+                return None;
+            }
+
+            for y in start_y..=end_y {
+                let block_state = world.get_block_state(BlockPos { x, y, z });
+                for shape in block_state.collision_shapes {
+                    if collision_shape_supports_feet(
+                        (x, y, z),
+                        shape.min,
+                        shape.max,
+                        position,
+                        half_width,
+                    ) {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+    }
+
+    Some(false)
+}
+
+fn collision_shape_supports_feet(
+    block: (i32, i32, i32),
+    shape_min: Position,
+    shape_max: Position,
+    feet: Position,
+    half_width: f64,
+) -> bool {
+    let block_x = f64::from(block.0);
+    let block_y = f64::from(block.1);
+    let block_z = f64::from(block.2);
+
+    let world_min_x = block_x + shape_min.0;
+    let world_max_x = block_x + shape_max.0;
+    let world_min_z = block_z + shape_min.2;
+    let world_max_z = block_z + shape_max.2;
+    let world_top = block_y + shape_max.1;
+
+    let overlaps_x = world_max_x > feet.0 - half_width + 1.0e-5
+        && world_min_x < feet.0 + half_width - 1.0e-5;
+    let overlaps_z = world_max_z > feet.2 - half_width + 1.0e-5
+        && world_min_z < feet.2 + half_width - 1.0e-5;
+    let vertical_gap = feet.1 - world_top;
+
+    overlaps_x && overlaps_z && (-0.001..=0.12).contains(&vertical_gap)
 }
 
 fn valid_rotation(yaw: f32, pitch: f32) -> bool {
@@ -779,5 +931,54 @@ impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
     ) -> EventData<PlayerLeaveEvent> {
         self.state.remove_player(&event.player.get_name());
         event
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::collision_shape_supports_feet;
+
+    #[test]
+    fn full_block_supports_player_at_its_top_face() {
+        assert!(collision_shape_supports_feet(
+            (0, 63, 0),
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.0),
+            (0.5, 64.0, 0.5),
+            0.3,
+        ));
+    }
+
+    #[test]
+    fn slab_supports_player_at_half_block_height() {
+        assert!(collision_shape_supports_feet(
+            (0, 63, 0),
+            (0.0, 0.0, 0.0),
+            (1.0, 0.5, 1.0),
+            (0.5, 63.5, 0.5),
+            0.3,
+        ));
+    }
+
+    #[test]
+    fn collision_away_from_player_does_not_count_as_support() {
+        assert!(!collision_shape_supports_feet(
+            (0, 63, 0),
+            (0.0, 0.0, 0.0),
+            (0.2, 1.0, 1.0),
+            (0.8, 64.0, 0.5),
+            0.2,
+        ));
+    }
+
+    #[test]
+    fn collision_far_below_player_does_not_count_as_support() {
+        assert!(!collision_shape_supports_feet(
+            (0, 62, 0),
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.0),
+            (0.5, 64.0, 0.5),
+            0.3,
+        ));
     }
 }

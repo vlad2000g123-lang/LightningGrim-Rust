@@ -22,6 +22,7 @@ pub(crate) struct PlayerState {
     pub(crate) outstanding_keepalives: HashSet<i64>,
     pub(crate) keepalive_tracking_started: bool,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
+    pub(crate) unsupported_ground_claims: u8,
     violation_levels: HashMap<&'static str, u32>,
     last_alerts: HashMap<&'static str, Instant>,
 }

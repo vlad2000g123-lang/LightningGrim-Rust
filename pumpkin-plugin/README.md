@@ -10,16 +10,16 @@ anti-cheat baseline. It must not be described as a complete GrimAC replacement.
 
 | Grim subsystem | Current Pumpkin implementation |
 |---|---|
-| BadPackets | finite/world-bound movement coordinates, rotation/pitch checks, reserved collision bits, interact enum and cursor validation |
+| BadPackets | finite/world-bound movement coordinates, rotation/pitch checks, reserved collision bits, interact enum/cursor and dig-face validation |
 | Crash | incoming payload cap and packet-rate flood guard |
-| Timer | movement packet rate window |
-| Movement | invalid movement cancellation, rolling speed budget and vertical anomaly alerts |
-| PacketOrder | outbound/inbound keep-alive matching |
-| Combat | self-interact guard, ray-traced reach check, attack CPS and swing CPS |
+| Timer | movement packet rate window (not transaction-clock prediction) |
+| Movement | invalid movement cancellation, rolling speed budget and vertical anomaly alerts; not Grim's full vanilla simulation |
+| PacketOrder | outbound/inbound keep-alive matching, dig start/cancel/finish target consistency and destroy-direction tracking |
+| Combat | self-interact guard, ray-traced reach check, attack CPS and animation-event swing CPS |
 | Scaffolding | place cursor/face validation, placement reach and rapid-place alert |
-| Breaking | rapid block-break event alert |
+| Breaking | rapid block-break event alert and start/finish digging interval check (FastBreak alert-only) |
 | Chat | chat-rate alert and flood cancellation |
-| Sprint | sprint-toggle rate tracking |
+| Sprint | sprint-toggle rate tracking |\n| NoFall | ground claims cross-checked against the player's current-position AABB and Pumpkin block collision shapes; two consecutive unsupported claims required before cancelling |
 
 Bedrock/Geyser packets are tracked for packet-flood protection but excluded from Java-specific checks.
 
