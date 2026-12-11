@@ -590,8 +590,9 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 
 impl PacketChecks {
     fn check_sequence(&self, player: &str, sequence: i32, cancelled: &mut bool) {
-        let mismatch =
-            self.state.with_player(player, |state| state.observe_sequence(sequence));
+        let mismatch = self
+            .state
+            .with_player(player, |state| state.observe_sequence(sequence));
         if mismatch == Some(true) {
             *cancelled = true;
             report(
