@@ -11,8 +11,7 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent, PacketSentEvent,
         PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
-        PlayerMoveEvent,
-        PlayerTeleportEvent, PlayerToggleSprintEvent,
+        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
     },
     register_plugin,
 };
