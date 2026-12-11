@@ -13,13 +13,16 @@ anti-cheat baseline. It must not be described as a complete GrimAC replacement.
 | BadPackets | finite/world-bound movement coordinates, rotation/pitch checks, reserved collision bits, interact enum/cursor and dig-face validation |
 | Crash | incoming payload cap and packet-rate flood guard |
 | Timer | movement packet rate window (not transaction-clock prediction) |
-| Movement | invalid movement cancellation, rolling speed budget, vertical anomaly alerts and a conservative normal-ground prediction envelope using input bits, yaw, attributes and block collision shapes |
+| Movement | invalid movement cancellation, rolling speed budget, vertical anomaly alerts and normal-ground prediction using input bits, yaw, attributes and collision shapes |
+| Water/Lava | separate swimming and lava movement envelopes using fluid drag, gravity, look-pitch, water movement efficiency and sprint variants |
+| Elytra | dedicated glide lift/dive/turn model with an external firework-boost compensation window |
 | PacketOrder | keep-alive sequencing, acknowledged block-update/unload queue, dig start/cancel/finish target consistency and destroy-direction tracking |
 | Combat | self-interact guard, ray-traced reach check, attack CPS and animation-event swing CPS |
 | Scaffolding | place cursor/face validation, placement reach and rapid-place alert |
 | Breaking | rapid block-break event alert and start/finish digging interval check (FastBreak alert-only) |
 | Chat | chat-rate alert and flood cancellation |
-| Sprint | sprint-toggle rate tracking |\n| NoFall | ground claims cross-checked against the player's current-position AABB and Pumpkin block collision shapes; two consecutive unsupported claims required before cancelling |
+| Sprint | sprint-toggle rate tracking |
+| NoFall | ground claims cross-checked against the player's current-position AABB and Pumpkin block collision shapes; two consecutive unsupported claims required before cancelling |
 
 Bedrock/Geyser packets are tracked for packet-flood protection but excluded from Java-specific checks.
 
@@ -51,10 +54,10 @@ The generated component is
 The current milestone is not complete GrimAC parity. The following original subsystems still need
 dedicated Rust implementations and compatibility testing:
 
-- **Movement prediction:** the current ground/air baseline only enumerates input and collision-order
-  candidates for ordinary land movement. Full vanilla physics still needs fluid, webs, ladders,
-  slime/honey factors, vehicles, elytra, effects, version-specific movement transforms, 0.03 tick
-  handling, uncertainty/knockback, and setback/rewind.
+- **Movement prediction:** ordinary ground, water, lava and an initial elytra model are present.
+  Full vanilla physics still needs webs, ladders, slime/honey, vehicles, effects, version-specific
+  movement transforms, 0.03 tick handling, potion and depth-strider history, uncertainty/knockback,
+  and setback/rewind.
 - **World replication and latency compensation:** full per-player chunk palettes/entity snapshots,
   delayed multi-block/chunk updates, transaction clocks, knockback/explosion tracking and inventory
   state. The current release exposes block update/unload packets and keep-alives, which are queued

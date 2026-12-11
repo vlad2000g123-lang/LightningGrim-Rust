@@ -6,7 +6,8 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
-        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
+        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerElytraBoostEvent,
+        PlayerInputEvent,
         PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
         PlayerToggleSprintEvent, PlayerVelocityEvent, ServerboundPacket,
     },
@@ -1071,6 +1072,37 @@ impl EventHandler<PlayerToggleSprintEvent> for SprintChecks {
 
 /// Resets the prediction velocity when the server applies a knockback or
 /// another authoritative player-velocity change.
+/// Firework boosts are external authoritative impulses. Pause gliding
+/// prediction briefly and re-seed from the server's post-boost position/velocity.
+pub(crate) struct ElytraBoostCompensation {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerElytraBoostEvent> for ElytraBoostCompensation {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerElytraBoostEvent>,
+    ) -> EventData<PlayerElytraBoostEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        let now = Instant::now();
+        let position = event.player.get_position();
+        let velocity = event.player.as_entity().get_velocity();
+        self.state.with_player(&name, |state| {
+            state.elytra_boost_until = Some(now + Duration::from_millis(900));
+            state.physics_position = Some(position);
+            state.physics_velocity = Some(velocity);
+            state.physics_last_at = Some(now);
+            state.physics_mismatch_streak = 0;
+        });
+        event
+    }
+}
+
 pub(crate) struct VelocityCompensation {
     pub(crate) state: SharedState,
 }

@@ -51,6 +51,7 @@ pub(crate) struct PlayerState {
     pub(crate) physics_position: Option<(f64, f64, f64)>,
     pub(crate) physics_last_at: Option<Instant>,
     pub(crate) physics_mismatch_streak: u8,
+    pub(crate) elytra_boost_until: Option<Instant>,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     pub(crate) unsupported_ground_claims: u8,
     violation_levels: HashMap<&'static str, u32>,

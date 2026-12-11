@@ -13,7 +13,7 @@ use pumpkin_plugin_api::{
         BlockBreakEvent, BlockPlaceEvent, EventPriority, InventoryClickEvent, PacketReceivedEvent,
         PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
         PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
-        PlayerToggleSprintEvent, PlayerVelocityEvent,
+        PlayerElytraBoostEvent, PlayerToggleSprintEvent, PlayerVelocityEvent,
     },
     register_plugin,
 };
@@ -21,7 +21,7 @@ use pumpkin_plugin_api::{
 use checks::{
     AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, InventoryChecks,
     MovementChecks, PacketChecks, PacketOrderChecks, PlayerCleanup, PlayerInputChecks,
-    SprintChecks, TeleportReset, VelocityCompensation,
+    ElytraBoostCompensation, SprintChecks, TeleportReset, VelocityCompensation,
 };
 use physics::PhysicsMovementChecks;
 use state::SharedState;
@@ -91,6 +91,13 @@ impl Plugin for LightningGrimPumpkin {
             },
             EventPriority::High,
             true,
+        )?;
+        context.register_event_handler::<PlayerElytraBoostEvent, _>(
+            ElytraBoostCompensation {
+                state: state.clone(),
+            },
+            EventPriority::Normal,
+            false,
         )?;
         context.register_event_handler::<PlayerVelocityEvent, _>(
             VelocityCompensation {

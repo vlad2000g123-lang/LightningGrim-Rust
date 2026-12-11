@@ -251,6 +251,196 @@ fn movement_candidates(
     candidates
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MovementMode {
+    Ground,
+    Water,
+    Lava,
+    Elytra,
+}
+
+fn water_candidates(
+    previous_velocity: Position,
+    inputs: &[MovementInput],
+    yaw: f32,
+    pitch: f32,
+    movement_speed: f64,
+    water_efficiency: f64,
+    gravity: f64,
+    using_item: bool,
+    sprinting: bool,
+    jump_pressed: Option<bool>,
+) -> Vec<Position> {
+    let frictions: &[f64] = if sprinting {
+        &[0.8, 0.9]
+    } else {
+        &[0.8, 0.96]
+    };
+    let efficiency_speed =
+        0.02 + (movement_speed.clamp(0.01, 1.0) - 0.02) * water_efficiency.clamp(0.0, 1.0);
+    let swim_speeds = [0.02, efficiency_speed];
+    let item_slowdown = if using_item { 0.2 } else { 1.0 };
+    let input_multiplier = item_slowdown;
+    let look_y = -f64::from(pitch).to_radians().sin();
+    let mut result = Vec::new();
+
+    for input in inputs {
+        let normalized = normalize_input(*input, input_multiplier);
+        for friction in frictions {
+            for swim_speed in swim_speeds {
+                let (input_x, input_z) = rotate_input(normalized, yaw, *swim_speed);
+                let x = previous_velocity.0 * friction + input_x;
+                let z = previous_velocity.2 * friction + input_z;
+
+                // Grim's 1.13+ water engine damps Y by 0.8 and then applies
+                // fluid-falling gravity. Include a small range for the falling
+                // adjustment and both surface/active-swimming vertical paths.
+                let base_y = previous_velocity.1 * 0.8;
+                let gravity_options = [
+                    base_y,
+                    base_y - gravity * 0.02,
+                    base_y - gravity * 0.1,
+                    base_y - gravity * 0.25,
+                ];
+                let swim_scalar = if look_y < -0.2 { 0.085 } else { 0.06 };
+                for vertical in gravity_options {
+                    result.push((x, vertical, z));
+                    result.push((x, vertical + (look_y - vertical) * swim_scalar, z));
+                    if jump_pressed != Some(false) {
+                        result.push((x, vertical + 0.04, z));
+                    }
+                }
+            }
+        }
+    }
+
+    result
+}
+
+fn lava_candidates(
+    previous_velocity: Position,
+    inputs: &[MovementInput],
+    yaw: f32,
+    gravity: f64,
+    using_item: bool,
+) -> Vec<Position> {
+    let mut result = Vec::new();
+    let item_multiplier = if using_item { 0.2 } else { 1.0 };
+    for input in inputs {
+        let normalized = normalize_input(*input, item_multiplier);
+        let (input_x, input_z) = rotate_input(normalized, yaw, 0.02);
+        let x = previous_velocity.0 * 0.5 + input_x;
+        let z = previous_velocity.2 * 0.5 + input_z;
+        // Pre-1.16 and post-1.16 clients use different vertical fluid drag.
+        result.push((
+            x,
+            previous_velocity.1 * 0.5 - gravity * 0.25,
+            z,
+        ));
+        result.push((
+            x,
+            previous_velocity.1 * 0.8 - gravity * 0.25,
+            z,
+        ));
+    }
+    result
+}
+
+fn look_vector(yaw: f32, pitch: f32) -> Position {
+    let yaw = f64::from(yaw).to_radians();
+    let pitch = f64::from(pitch).to_radians();
+    let cos_pitch = pitch.cos();
+    (
+        -yaw.sin() * cos_pitch,
+        -pitch.sin(),
+        yaw.cos() * cos_pitch,
+    )
+}
+
+fn elytra_candidate(previous_velocity: Position, yaw: f32, pitch: f32, gravity: f64) -> Position {
+    let look = look_vector(yaw, pitch);
+    let horizontal_look = (look.0 * look.0 + look.2 * look.2).sqrt();
+    let horizontal_speed =
+        (previous_velocity.0 * previous_velocity.0 + previous_velocity.2 * previous_velocity.2)
+            .sqrt();
+    let pitch_radians = f64::from(pitch).to_radians();
+    let vert_cos_rotation = pitch_radians.cos().powi(2);
+
+    let mut x = previous_velocity.0;
+    let mut y = previous_velocity.1;
+    let mut z = previous_velocity.2;
+
+    y += gravity * (-1.0 + vert_cos_rotation * 0.75);
+
+    if y < 0.0 && horizontal_look > 0.0 {
+        let lift = y * -0.1 * vert_cos_rotation;
+        x += look.0 * lift / horizontal_look;
+        y += lift;
+        z += look.2 * lift / horizontal_look;
+    }
+
+    // Looking upward increases lift. The original implementation switches
+    // trig providers around client versions; Pumpkin does not expose that
+    // client-version detail, so we retain the vanilla Java-math branch.
+    if pitch_radians < 0.0 && horizontal_look > 0.0 {
+        let lift = horizontal_speed * (-pitch_radians.sin()) * 0.04;
+        x -= look.0 * lift / horizontal_look;
+        y += lift * 3.2;
+        z -= look.2 * lift / horizontal_look;
+    }
+
+    if horizontal_look > 0.0 {
+        x += (look.0 / horizontal_look * horizontal_speed - x) * 0.1;
+        z += (look.2 / horizontal_look * horizontal_speed - z) * 0.1;
+    }
+
+    (x * 0.99, y * 0.98, z * 0.99)
+}
+
+fn special_candidates(
+    mode: MovementMode,
+    previous_velocity: Position,
+    inputs: &[MovementInput],
+    yaw: f32,
+    pitch: f32,
+    movement_speed: f64,
+    water_efficiency: f64,
+    gravity: f64,
+    using_item: bool,
+    sprinting: bool,
+    jump_pressed: Option<bool>,
+) -> Vec<Position> {
+    match mode {
+        MovementMode::Water => water_candidates(
+            previous_velocity,
+            inputs,
+            yaw,
+            pitch,
+            movement_speed,
+            water_efficiency,
+            gravity,
+            using_item,
+            sprinting,
+            jump_pressed,
+        ),
+        MovementMode::Lava => {
+            lava_candidates(previous_velocity, inputs, yaw, gravity, using_item)
+        }
+        MovementMode::Elytra => vec![
+            elytra_candidate(previous_velocity, yaw, pitch, gravity),
+            // Include a small drag/velocity uncertainty for potion and client
+            // protocol differences that are not exposed by Pumpkin's Player API.
+            (
+                previous_velocity.0 * 0.99,
+                (previous_velocity.1 - gravity) * 0.98,
+                previous_velocity.2 * 0.99,
+            ),
+        ],
+        MovementMode::Ground => Vec::new(),
+    }
+}
+
 fn collect_collision_shapes(
     player: &Player,
     position: Position,
@@ -339,16 +529,9 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
         let player_name = event.player.get_name();
         let entity = event.player.as_entity();
 
-        // This baseline intentionally only models ordinary land movement.
-        // Fluid, elytra, vehicle, flight and gravity-disabled movement belong
-        // to separate physics engines and must not be judged by this model.
-        if event.player.is_flying()
-            || entity.get_vehicle().is_some()
-            || entity.is_in_water()
-            || entity.is_in_lava()
-            || entity.is_fall_flying()
-            || !entity.has_gravity()
-        {
+        // Vehicle and creative flight still use separate prediction engines.
+        // Water, lava and elytra are modeled in dedicated branches below.
+        if event.player.is_flying() || entity.get_vehicle().is_some() || !entity.has_gravity() {
             self.state.with_player(&player_name, |state| {
                 state.physics_velocity = None;
                 state.physics_position = None;
@@ -358,7 +541,32 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             return event;
         }
 
+        let mode = if entity.is_fall_flying() {
+            MovementMode::Elytra
+        } else if entity.is_in_water() {
+            MovementMode::Water
+        } else if entity.is_in_lava() {
+            MovementMode::Lava
+        } else {
+            MovementMode::Ground
+        };
+
         let now = Instant::now();
+        let boost_active = self.state.with_player(&player_name, |state| {
+            state
+                .elytra_boost_until
+                .is_some_and(|until| now < until)
+        });
+        if boost_active {
+            self.state.with_player(&player_name, |state| {
+                state.physics_position = Some(event.to_position);
+                state.physics_last_at = Some(now);
+                state.physics_velocity = Some(entity.get_velocity());
+                state.physics_mismatch_streak = 0;
+            });
+            return event;
+        }
+
         let from = event.from_position;
         let to = event.to_position;
         let velocity = entity.get_velocity();
@@ -429,15 +637,19 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             return event;
         }
 
-        let slipperiness = supporting_slipperiness(&event.player, previous_position);
-        let Some(slipperiness) = slipperiness else {
-            self.state.with_player(&player_name, |state| {
-                state.physics_position = Some(to);
-                state.physics_last_at = Some(now);
-                state.physics_velocity = Some(velocity);
-                state.physics_mismatch_streak = 0;
-            });
-            return event;
+        let slipperiness = if mode == MovementMode::Ground {
+            let Some(value) = supporting_slipperiness(&event.player, previous_position) else {
+                self.state.with_player(&player_name, |state| {
+                    state.physics_position = Some(to);
+                    state.physics_last_at = Some(now);
+                    state.physics_velocity = Some(velocity);
+                    state.physics_mismatch_streak = 0;
+                });
+                return event;
+            };
+            value
+        } else {
+            0.6
         };
 
         let Some(shapes) =
@@ -487,20 +699,36 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
         } else {
             vec![false, true]
         };
-        let candidates = movement_candidates(
-            previous_velocity,
-            &inputs,
-            entity.get_yaw(),
-            movement_speed.clamp(0.01, 1.0),
-            slipperiness,
-            on_ground,
-            sneaking_multiplier,
-            if using_item { &[0.2][..] } else { &[1.0][..] },
-            jump_strength.clamp(0.1, 1.5),
-            gravity.clamp(0.001, 1.0),
-            &jump_options,
-            entity.is_sprinting(),
-        );
+        let candidates = if mode == MovementMode::Ground {
+            movement_candidates(
+                previous_velocity,
+                &inputs,
+                entity.get_yaw(),
+                movement_speed.clamp(0.01, 1.0),
+                slipperiness,
+                on_ground,
+                sneaking_multiplier,
+                if using_item { &[0.2][..] } else { &[1.0][..] },
+                jump_strength.clamp(0.1, 1.5),
+                gravity.clamp(0.001, 1.0),
+                &jump_options,
+                entity.is_sprinting(),
+            )
+        } else {
+            special_candidates(
+                mode,
+                previous_velocity,
+                &inputs,
+                entity.get_yaw(),
+                event.player.get_pitch(),
+                movement_speed.clamp(0.01, 1.0),
+                living.get_attribute_value(Attribute::WaterMovementEfficiency),
+                gravity.clamp(0.001, 1.0),
+                using_item,
+                entity.is_sprinting(),
+                known_input.map(|bits| bits & 0b0001_0000 != 0),
+            )
+        };
 
         let start_box = Aabb::from_player(previous_position, width, height);
         let actual = (
@@ -525,10 +753,19 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
         }
 
         let has_recent_input = known_input.is_some();
-        let mismatch_limit = if has_recent_input {
-            MOVEMENT_OFFSET_ALERT * 0.82
-        } else {
-            MOVEMENT_OFFSET_ALERT * 1.18
+        let mismatch_limit = match mode {
+            MovementMode::Ground => {
+                if has_recent_input {
+                    MOVEMENT_OFFSET_ALERT * 0.82
+                } else {
+                    MOVEMENT_OFFSET_ALERT * 1.18
+                }
+            }
+            // Fluid and elytra formulas include broader protocol, potion and
+            // client-version uncertainty than ordinary ground movement.
+            MovementMode::Water => 0.45,
+            MovementMode::Lava => 0.40,
+            MovementMode::Elytra => 0.55,
         };
         let new_streak = if best_error > mismatch_limit {
             prior_streak.saturating_add(1)
@@ -751,4 +988,60 @@ mod tests {
         assert!((result.0 - 0.2).abs() < 1.0e-9);
         assert!(horizontal_error((0.2, 0.0, 0.0), result) < 1.0e-9);
     }
+
+    #[test]
+    fn elytra_look_vector_matches_forward_direction_at_zero_yaw() {
+        let look = look_vector(0.0, 0.0);
+        assert!(look.0.abs() < 1.0e-9);
+        assert!(look.1.abs() < 1.0e-9);
+        assert!((look.2 - 1.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn elytra_candidate_keeps_horizontal_velocity_when_pitch_is_level() {
+        let candidate = elytra_candidate((0.2, 0.0, 0.0), 90.0, 0.0, 0.08);
+        assert!(candidate.0.is_finite());
+        assert!(candidate.1.is_finite());
+        assert!(candidate.2.is_finite());
+        assert!(candidate.0.abs() > 0.0);
+    }
+
+    #[test]
+    fn water_and_lava_models_produce_finite_motion_candidates() {
+        let input = [MovementInput {
+            sideways: 0.0,
+            forward: 1.0,
+        }];
+        let water = special_candidates(
+            MovementMode::Water,
+            (0.0, 0.0, 0.0),
+            &input,
+            0.0,
+            0.0,
+            0.1,
+            0.0,
+            0.08,
+            false,
+            false,
+            Some(false),
+        );
+        let lava = special_candidates(
+            MovementMode::Lava,
+            (0.0, 0.0, 0.0),
+            &input,
+            0.0,
+            0.0,
+            0.1,
+            0.0,
+            0.08,
+            false,
+            false,
+            Some(false),
+        );
+        assert!(!water.is_empty());
+        assert!(!lava.is_empty());
+        assert!(water.iter().all(|candidate| finite_position(*candidate)));
+        assert!(lava.iter().all(|candidate| finite_position(*candidate)));
+    }
+
 }
