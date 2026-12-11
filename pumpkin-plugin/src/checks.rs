@@ -1,15 +1,15 @@
 use std::time::Instant;
 
 use pumpkin_plugin_api::{
-    common::BlockPos,
-    player::Player,
     Server,
+    common::BlockPos,
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
         PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
         PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
     },
+    player::Player,
     wit::pumpkin::plugin::event::EntityInteractionAction,
 };
 
@@ -347,7 +347,6 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
-
     fn check_ground_claim(
         &self,
         player: &Player,
@@ -634,10 +633,10 @@ fn collision_shape_supports_feet(
     let world_max_z = block_z + shape_max.2;
     let world_top = block_y + shape_max.1;
 
-    let overlaps_x = world_max_x > feet.0 - half_width + 1.0e-5
-        && world_min_x < feet.0 + half_width - 1.0e-5;
-    let overlaps_z = world_max_z > feet.2 - half_width + 1.0e-5
-        && world_min_z < feet.2 + half_width - 1.0e-5;
+    let overlaps_x =
+        world_max_x > feet.0 - half_width + 1.0e-5 && world_min_x < feet.0 + half_width - 1.0e-5;
+    let overlaps_z =
+        world_max_z > feet.2 - half_width + 1.0e-5 && world_min_z < feet.2 + half_width - 1.0e-5;
     let vertical_gap = feet.1 - world_top;
 
     overlaps_x && overlaps_z && (-0.001..=0.12).contains(&vertical_gap)
