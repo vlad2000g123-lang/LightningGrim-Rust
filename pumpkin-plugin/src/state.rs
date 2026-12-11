@@ -440,7 +440,10 @@ mod tests {
         let now = Instant::now();
         let mut state = PlayerState::default();
 
-        assert_eq!(state.observe_rotation(45.0, 10.0, now, false), (false, false));
+        assert_eq!(
+            state.observe_rotation(45.0, 10.0, now, false),
+            (false, false)
+        );
         assert_eq!(
             state.observe_rotation(45.0, 10.0, now + Duration::from_millis(50), false),
             (true, false)
@@ -469,7 +472,10 @@ mod tests {
         let mut state = PlayerState::default();
 
         state.reset_motion_windows();
-        assert_eq!(state.observe_rotation(90.0, 20.0, now, false), (false, false));
+        assert_eq!(
+            state.observe_rotation(90.0, 20.0, now, false),
+            (false, false)
+        );
         assert_eq!(
             state.observe_rotation(90.0, 20.0, now + Duration::from_millis(20), true),
             (false, false)
