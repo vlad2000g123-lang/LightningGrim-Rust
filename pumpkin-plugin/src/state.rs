@@ -175,7 +175,7 @@ impl PlayerState {
         if sequence == 0 {
             return None;
         }
-        let expected = self.last_sequence.map_or(1, i32::wrapping_add);
+        let expected = self.last_sequence.map_or(1, |last| last.wrapping_add(1));
         self.last_sequence = Some(sequence);
         Some(sequence != expected)
     }
