@@ -6,9 +6,9 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
-        PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent, PlayerInteractEntityEvent,
-        PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
-        ServerboundPacket,
+        InventoryClickEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
+        PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
+        PlayerToggleSprintEvent, PlayerVelocityEvent, ServerboundPacket,
     },
     player::Player,
     wit::pumpkin::plugin::event::EntityInteractionAction,
@@ -308,6 +308,12 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                     &mut event.cancelled,
                 );
             }
+            ServerboundPacket::Java(JavaServerboundPacket::SUseItem(_)) => {
+                self.state.with_player(&name, |state| {
+                    state.using_item = true;
+                    state.using_item_since = Some(now);
+                });
+            }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 let (x, y, z) = packet.cursor_pos;
                 if !(0..=5).contains(&packet.face)
@@ -492,6 +498,10 @@ impl PacketChecks {
                 }
             }
             // 26.3 ChangeDestroyDirection.
+            5 => self.state.with_player(player, |state| {
+                state.using_item = false;
+                state.using_item_since = None;
+            }),
             8 => {
                 let matches_active = self.state.with_player(player, |state| {
                     state
@@ -957,6 +967,82 @@ impl EventHandler<PlayerChatEvent> for ChatChecks {
     }
 }
 
+/// Inventory sanity checks are event based because Pumpkin exposes
+/// click contents/cursor as typed item-stack handles.
+pub(crate) struct InventoryChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<InventoryClickEvent> for InventoryChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<InventoryClickEvent>,
+    ) -> EventData<InventoryClickEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        if self.state.is_bedrock(&name) {
+            return event;
+        }
+
+        if event.slot < -999
+            || event.raw_slot < -999
+            || event.hotbar_button < -1
+            || event.hotbar_button > 8
+        {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Inventory.InvalidClick",
+                "inventory click contained an invalid slot or hotbar button",
+            );
+            return event;
+        }
+
+        let invalid_clicked_stack = event.clicked_item.as_ref().is_some_and(|item| {
+            let count = item.get_count();
+            let maximum = item.get_max_count();
+            count > maximum || maximum == 0
+        });
+        let invalid_cursor_stack = event.cursor.as_ref().is_some_and(|item| {
+            let count = item.get_count();
+            let maximum = item.get_max_count();
+            count > maximum || maximum == 0
+        });
+        if invalid_clicked_stack || invalid_cursor_stack {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Inventory.InvalidStack",
+                "inventory click exposed a stack whose count exceeds its max count",
+            );
+            return event;
+        }
+
+        let click_count = self.state.with_player(&name, |state| {
+            PlayerState::push_time(&mut state.inventory_click_times, Instant::now())
+        });
+        if click_count > 80 {
+            report(
+                &self.state,
+                &name,
+                "Inventory.ClickRate",
+                "inventory click rate exceeded 80 actions per second",
+            );
+        }
+        if click_count > 160 {
+            event.cancelled = true;
+        }
+
+        event
+    }
+}
+
 pub(crate) struct SprintChecks {
     pub(crate) state: SharedState,
 }
@@ -979,6 +1065,35 @@ impl EventHandler<PlayerToggleSprintEvent> for SprintChecks {
                 "sprint state changed more than 12 times in one second",
             );
         }
+        event
+    }
+}
+
+/// Resets the prediction velocity when the server applies a knockback or
+/// another authoritative player-velocity change.
+pub(crate) struct VelocityCompensation {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerVelocityEvent> for VelocityCompensation {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerVelocityEvent>,
+    ) -> EventData<PlayerVelocityEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        let now = Instant::now();
+        let position = event.player.get_position();
+        self.state.with_player(&name, |state| {
+            state.physics_velocity = Some(event.velocity);
+            state.physics_position = Some(position);
+            state.physics_last_at = Some(now);
+            state.physics_mismatch_streak = 0;
+        });
         event
     }
 }

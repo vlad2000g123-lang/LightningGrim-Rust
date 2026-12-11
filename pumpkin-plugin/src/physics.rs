@@ -200,6 +200,7 @@ fn movement_candidates(
     slipperiness: f64,
     on_ground: bool,
     sneaking_multiplier: f64,
+    item_use_multipliers: &[f64],
     jump_strength: f64,
     gravity: f64,
     jump_options: &[bool],
@@ -230,10 +231,10 @@ fn movement_candidates(
         vec![(previous_velocity.1 - gravity) * 0.98]
     };
 
-    let mut candidates = Vec::with_capacity(inputs.len() * 8);
+    let mut candidates = Vec::with_capacity(inputs.len() * item_use_multipliers.len() * 4);
     for input in inputs {
-        for item_use_multiplier in [1.0, 0.2] {
-            let input_multiplier = sneaking_multiplier * item_use_multiplier;
+        for item_use_multiplier in item_use_multipliers {
+            let input_multiplier = sneaking_multiplier * *item_use_multiplier;
             let normalized = normalize_input(*input, input_multiplier);
             for acceleration in &ground_accelerations {
                 let (input_x, input_z) = rotate_input(normalized, yaw, *acceleration);
@@ -405,10 +406,14 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
                 state.physics_velocity.unwrap_or(velocity),
                 input,
                 state.physics_mismatch_streak,
+                state.using_item
+                    && state.using_item_since.is_some_and(|started| {
+                        now.saturating_duration_since(started) <= Duration::from_secs(3)
+                    }),
             ))
         });
 
-        let Some((previous_position, previous_velocity, known_input, prior_streak)) = snapshot
+        let Some((previous_position, previous_velocity, known_input, prior_streak, using_item)) = snapshot
         else {
             return event;
         };
@@ -489,6 +494,7 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             slipperiness,
             on_ground,
             sneaking_multiplier,
+            if using_item { &[0.2][..] } else { &[1.0][..] },
             jump_strength.clamp(0.1, 1.5),
             gravity.clamp(0.001, 1.0),
             &jump_options,
@@ -544,18 +550,37 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
 
         if new_streak >= MOVEMENT_OFFSET_SAMPLES {
             let (level, should_alert) = self.state.with_player(&player_name, |state| {
-                state.record_violation("Movement.Prediction", now)
+                state.record_violation(
+                    if using_item {
+                        "NoSlow.NoSlow"
+                    } else {
+                        "Movement.Prediction"
+                    },
+                    now,
+                )
             });
             if should_alert {
-                tracing::warn!(
-                    target: "lightninggrim::checks",
-                    player = %player_name,
-                    offset = best_error,
-                    input_known = has_recent_input,
-                    samples = new_streak,
-                    violations = level,
-                    "Movement prediction offset exceeded the conservative ground/air envelope"
-                );
+                if using_item {
+                    tracing::warn!(
+                        target: "lightninggrim::checks",
+                        player = %player_name,
+                        offset = best_error,
+                        input_known = has_recent_input,
+                        samples = new_streak,
+                        violations = level,
+                        "NoSlow: movement exceeded the item-use slowdown envelope"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "lightninggrim::checks",
+                        player = %player_name,
+                        offset = best_error,
+                        input_known = has_recent_input,
+                        samples = new_streak,
+                        violations = level,
+                        "Movement prediction offset exceeded the conservative ground/air envelope"
+                    );
+                }
             }
         }
 
@@ -624,6 +649,7 @@ mod tests {
             0.6,
             true,
             1.0,
+            &[1.0],
             0.42,
             0.08,
             &[false],
@@ -649,6 +675,7 @@ mod tests {
             0.6,
             false,
             1.0,
+            &[1.0],
             0.42,
             0.08,
             &[false],
@@ -658,6 +685,32 @@ mod tests {
             candidates
                 .iter()
                 .any(|candidate| (candidate.2 - 0.025_999_999 * 0.98).abs() < 1.0e-8)
+        );
+    }
+
+    #[test]
+    fn using_item_reduces_movement_input_to_twenty_percent() {
+        let candidates = movement_candidates(
+            (0.0, 0.0, 0.0),
+            &[MovementInput {
+                sideways: 0.0,
+                forward: 1.0,
+            }],
+            0.0,
+            0.1,
+            0.6,
+            true,
+            1.0,
+            &[0.2],
+            0.42,
+            0.08,
+            &[false],
+            false,
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| (candidate.2 - 0.02 * 0.98).abs() < 1.0e-8)
         );
     }
 
