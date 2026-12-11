@@ -59,6 +59,8 @@ pub(crate) struct PlayerState {
     pub(crate) aim_exempt_until: Option<Instant>,
     pub(crate) last_rotation_at: Option<Instant>,
     pub(crate) last_held_slot: Option<i32>,
+    pub(crate) last_sequence: Option<i32>,
+    pub(crate) no_position_ticks: u16,
     pub(crate) last_sprinting: Option<bool>,
     pub(crate) last_sneaking: Option<bool>,
     pub(crate) sprint_action_seen: bool,
@@ -165,6 +167,17 @@ impl PlayerState {
         };
         now.saturating_duration_since(last_at) <= Duration::from_millis(150)
             && ((yaw - last_yaw).abs() > 0.001 || (pitch - last_pitch).abs() > 0.001)
+    }
+
+    /// Check modern block/action sequence IDs. Sequence zero is used by clients
+    /// that do not send the 1.19+ sequence protocol, so those packets are ignored.
+    pub(crate) fn observe_sequence(&mut self, sequence: i32) -> Option<bool> {
+        if sequence == 0 {
+            return None;
+        }
+        let expected = self.last_sequence.map_or(1, i32::wrapping_add);
+        self.last_sequence = Some(sequence);
+        Some(sequence != expected)
     }
 
     pub(crate) fn observe_sprint_state(&mut self, sprinting: bool) -> bool {
@@ -496,6 +509,23 @@ mod tests {
         assert!(!state.observe_sneak_state(true));
         assert!(state.observe_sneak_state(true));
         assert!(!state.observe_sneak_state(false));
+    }
+
+    #[test]
+    fn sequence_tracker_accepts_incrementing_ids_and_detects_gaps() {
+        let mut state = PlayerState::default();
+        assert_eq!(state.observe_sequence(1), Some(false));
+        assert_eq!(state.observe_sequence(2), Some(false));
+        assert_eq!(state.observe_sequence(4), Some(true));
+        assert_eq!(state.observe_sequence(0), None);
+        assert_eq!(state.observe_sequence(5), Some(false));
+    }
+
+    #[test]
+    fn sequence_tracker_wraps_at_i32_boundary() {
+        let mut state = PlayerState::default();
+        assert_eq!(state.observe_sequence(i32::MAX), Some(true));
+        assert_eq!(state.observe_sequence(i32::MIN), Some(false));
     }
 
     #[test]
