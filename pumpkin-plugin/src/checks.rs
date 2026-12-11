@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{
-    Attribute, Server,
+    Attribute, BlockState, Enchantment, Server,
     common::{BlockPos, ClickType, EntityPose, GameMode},
+    wit::pumpkin::plugin::status_effect::StatusEffectType,
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
@@ -30,6 +31,230 @@ const MAX_INTERACT_DISTANCE: f64 = 4.0;
 const MAX_BLOCK_PLACE_DISTANCE: f64 = 7.0;
 
 type Position = (f64, f64, f64);
+
+fn preferred_tool_for_block(block_name: &str) -> Option<&'static str> {
+    let name = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+
+    if name.contains("leaves") || name.contains("cobweb") || name.ends_with("_wool") {
+        return Some("shears");
+    }
+    if name.contains("ore")
+        || name.contains("stone")
+        || name.contains("deepslate")
+        || name.contains("obsidian")
+        || name.contains("netherrack")
+        || name.contains("blackstone")
+        || name.contains("basalt")
+        || name.contains("terracotta")
+        || name.contains("concrete")
+        || name.contains("prismarine")
+        || name.contains("end_stone")
+        || name.contains("bricks")
+        || name.contains("copper_block")
+        || name.contains("iron_block")
+        || name.contains("gold_block")
+    {
+        return Some("pickaxe");
+    }
+    if name.contains("log")
+        || name.contains("wood")
+        || name.contains("planks")
+        || name.contains("stem")
+        || name.contains("hyphae")
+        || name.contains("chest")
+        || name.contains("barrel")
+        || name.contains("bookshelf")
+        || name.contains("crafting_table")
+        || name.contains("pumpkin")
+        || name.contains("melon")
+    {
+        return Some("axe");
+    }
+    if name.contains("dirt")
+        || name.contains("sand")
+        || name.contains("gravel")
+        || name.contains("clay")
+        || name.contains("snow")
+        || name.contains("mud")
+        || name.contains("mycelium")
+        || name.contains("podzol")
+        || name.contains("soul_soil")
+        || name.contains("soul_sand")
+        || name.contains("farmland")
+    {
+        return Some("shovel");
+    }
+
+    None
+}
+
+fn material_tool_speed(item_name: &str, tool_kind: &str) -> f64 {
+    if tool_kind == "shears" {
+        return if item_name.ends_with(":shears") || item_name == "shears" {
+            5.0
+        } else {
+            1.0
+        };
+    }
+
+    if !(item_name.ends_with(&format!("_{tool_kind}")) || item_name == tool_kind) {
+        return 1.0;
+    }
+
+    if item_name.contains("netherite") {
+        9.0
+    } else if item_name.contains("diamond") {
+        8.0
+    } else if item_name.contains("iron") {
+        6.0
+    } else if item_name.contains("stone") {
+        4.0
+    } else if item_name.contains("golden") || item_name.contains("gold") {
+        12.0
+    } else if item_name.contains("wooden") {
+        2.0
+    } else {
+        1.0
+    }
+}
+
+fn expected_break_delay_ms(
+    hardness: f64,
+    tool_speed: f64,
+    tool_required: bool,
+    can_harvest: bool,
+    efficiency_level: u32,
+    haste_amplifier: Option<u8>,
+    fatigue_amplifier: Option<u8>,
+    block_break_speed: f64,
+    mining_efficiency: f64,
+    underwater: bool,
+    aqua_affinity: bool,
+    on_ground: bool,
+) -> Option<f64> {
+    if !hardness.is_finite() || hardness < 0.0 {
+        return None;
+    }
+    if hardness == 0.0 {
+        return Some(50.0);
+    }
+
+    let mut speed = if tool_required && !can_harvest {
+        1.0
+    } else {
+        tool_speed.max(1.0)
+    };
+
+    if speed > 1.0 && efficiency_level > 0 {
+        let level = f64::from(efficiency_level);
+        speed += level * level + 1.0;
+    }
+
+    if block_break_speed.is_finite() && block_break_speed > 0.0 {
+        speed *= block_break_speed;
+    }
+    if mining_efficiency.is_finite() && mining_efficiency > 0.0 && can_harvest {
+        speed += mining_efficiency;
+    }
+
+    if let Some(amplifier) = haste_amplifier {
+        speed *= 1.0 + 0.2 * (f64::from(amplifier) + 1.0);
+    }
+    if let Some(amplifier) = fatigue_amplifier {
+        speed *= match amplifier {
+            0 => 0.3,
+            1 => 0.09,
+            2 => 0.0027,
+            _ => 0.00081,
+        };
+    }
+    if underwater && !aqua_affinity {
+        speed /= 5.0;
+    }
+    if !on_ground {
+        speed /= 5.0;
+    }
+
+    let divisor = if !tool_required || can_harvest { 30.0 } else { 100.0 };
+    let damage_per_tick = speed / hardness / divisor;
+    if !damage_per_tick.is_finite() || damage_per_tick <= 0.0 {
+        return None;
+    }
+
+    Some((1.0 / damage_per_tick).ceil().max(1.0) * 50.0)
+}
+
+fn estimate_player_break_delay_ms(player: &Player, block: &BlockState) -> Option<f64> {
+    if block.is_air || block.is_liquid || block.hardness <= 0.0 {
+        return None;
+    }
+
+    let settings = player.get_settings();
+    let main_hand = player.get_item_in_hand(settings.main_hand);
+    let (item_name, efficiency_level) = main_hand
+        .map(|stack| {
+            let item_name = stack.get_registry_key();
+            let efficiency = stack
+                .get_enchantments()
+                .into_iter()
+                .filter(|entry| entry.enchantment == Enchantment::Efficiency)
+                .map(|entry| entry.level)
+                .max()
+                .unwrap_or(0);
+            (item_name, efficiency)
+        })
+        .unwrap_or_else(|| (String::new(), 0));
+
+    let preferred_tool = preferred_tool_for_block(&block.block_name);
+    let tool_speed = preferred_tool
+        .map(|tool_kind| material_tool_speed(&item_name, tool_kind))
+        .unwrap_or(1.0);
+    let correct_tool = preferred_tool.is_some_and(|tool_kind| tool_speed > 1.0)
+        || !block.tool_required;
+
+    let living = player.as_entity().as_living();
+    let block_break_speed = living
+        .as_ref()
+        .map(|entity| entity.get_attribute_value(Attribute::BlockBreakSpeed))
+        .unwrap_or(1.0);
+    let mining_efficiency = living
+        .as_ref()
+        .map(|entity| entity.get_attribute_value(Attribute::MiningEfficiency))
+        .unwrap_or(0.0);
+
+    let haste = player
+        .get_effect(StatusEffectType::Haste)
+        .map(|effect| effect.amplifier);
+    let fatigue = player
+        .get_effect(StatusEffectType::MiningFatigue)
+        .map(|effect| effect.amplifier);
+    let underwater = player.as_entity().is_in_water();
+    let on_ground = player.as_entity().is_on_ground();
+    let aqua_affinity = player
+        .get_inventory()
+        .get_helmet()
+        .is_some_and(|helmet| {
+            helmet
+                .get_enchantments()
+                .into_iter()
+                .any(|entry| entry.enchantment == Enchantment::AquaAffinity)
+        });
+
+    expected_break_delay_ms(
+        f64::from(block.hardness),
+        tool_speed,
+        block.tool_required,
+        correct_tool,
+        efficiency_level,
+        haste,
+        fatigue,
+        block_break_speed,
+        mining_efficiency,
+        underwater,
+        aqua_affinity,
+        on_ground,
+    )
+}
 
 fn finite_position(position: Position) -> bool {
     position.0.is_finite() && position.1.is_finite() && position.2.is_finite()
@@ -1830,6 +2055,53 @@ mod reach_geometry_tests {
             (0.5, 2.0, 4.0),
         );
         assert_eq!(hit, Some(0.0));
+    }
+}
+
+#[cfg(test)]
+mod fast_break_tests {
+    use super::{
+        expected_break_delay_ms, material_tool_speed, preferred_tool_for_block,
+    };
+
+    #[test]
+    fn block_tool_categories_match_common_vanilla_materials() {
+        assert_eq!(preferred_tool_for_block("minecraft:diamond_ore"), Some("pickaxe"));
+        assert_eq!(preferred_tool_for_block("minecraft:oak_log"), Some("axe"));
+        assert_eq!(preferred_tool_for_block("minecraft:gravel"), Some("shovel"));
+        assert_eq!(preferred_tool_for_block("minecraft:oak_leaves"), Some("shears"));
+        assert_eq!(preferred_tool_for_block("minecraft:glass"), None);
+    }
+
+    #[test]
+    fn tool_tier_speeds_follow_vanilla_tool_materials() {
+        assert_eq!(material_tool_speed("minecraft:wooden_pickaxe", "pickaxe"), 2.0);
+        assert_eq!(material_tool_speed("minecraft:iron_pickaxe", "pickaxe"), 6.0);
+        assert_eq!(material_tool_speed("minecraft:netherite_pickaxe", "pickaxe"), 9.0);
+        assert_eq!(material_tool_speed("minecraft:diamond_axe", "pickaxe"), 1.0);
+    }
+
+    #[test]
+    fn efficiency_and_haste_reduce_predicted_break_time() {
+        let base = expected_break_delay_ms(3.0, 6.0, true, true, 0, None, None, 1.0, 0.0, false, false, true).unwrap();
+        let enchanted = expected_break_delay_ms(3.0, 6.0, true, true, 3, Some(1), None, 1.0, 0.0, false, false, true).unwrap();
+        assert!(enchanted < base);
+    }
+
+    #[test]
+    fn tool_required_blocks_use_the_slow_rate_without_a_valid_tool() {
+        let wrong_tool = expected_break_delay_ms(3.0, 1.0, true, false, 5, None, None, 1.0, 0.0, false, false, true).unwrap();
+        let correct_tool = expected_break_delay_ms(3.0, 6.0, true, true, 0, None, None, 1.0, 0.0, false, false, true).unwrap();
+        assert!(wrong_tool > correct_tool);
+    }
+
+    #[test]
+    fn water_and_airborne_penalties_increase_expected_break_time() {
+        let grounded = expected_break_delay_ms(3.0, 6.0, true, true, 0, None, None, 1.0, 0.0, false, false, true).unwrap();
+        let waterlogged = expected_break_delay_ms(3.0, 6.0, true, true, 0, None, None, 1.0, 0.0, true, false, true).unwrap();
+        let airborne = expected_break_delay_ms(3.0, 6.0, true, true, 0, None, None, 1.0, 0.0, false, false, false).unwrap();
+        assert!(waterlogged > grounded);
+        assert!(airborne > grounded);
     }
 }
 
