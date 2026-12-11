@@ -1212,12 +1212,9 @@ impl EventHandler<PlayerInteractEntityEvent> for CombatChecks {
         let eye = player_entity.get_eye_position();
         let direction = look_direction(event.player.get_yaw(), event.player.get_pitch());
         let target_box = target.get_bounding_box();
-        let Some(hit_distance) = ray_box_intersection_distance(
-            eye,
-            direction,
-            target_box.min,
-            target_box.max,
-        ) else {
+        let Some(hit_distance) =
+            ray_box_intersection_distance(eye, direction, target_box.min, target_box.max)
+        else {
             return event;
         };
 
@@ -1577,7 +1574,7 @@ impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
 
 #[cfg(test)]
 mod reach_geometry_tests {
-    use super::{ray_box_intersection_distance, look_direction};
+    use super::{look_direction, ray_box_intersection_distance};
 
     #[test]
     fn ray_hits_ahead_axis_aligned_box() {
