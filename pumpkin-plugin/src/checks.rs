@@ -675,7 +675,6 @@ fn valid_rotation(yaw: f32, pitch: f32) -> bool {
     yaw.is_finite() && pitch.is_finite() && pitch.abs() <= 90.0
 }
 
-
 fn parse_input_bits(input: &str) -> Option<u8> {
     let input = input.trim();
     if input.is_empty() || input.len() > 8 || !input.bytes().all(|bit| bit == b'0' || bit == b'1') {
