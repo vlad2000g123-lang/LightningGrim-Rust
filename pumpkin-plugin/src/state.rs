@@ -434,4 +434,45 @@ mod tests {
             Some((0, 120_000_000))
         );
     }
+
+    #[test]
+    fn duplicate_rotation_signature_requires_identical_angles() {
+        let now = Instant::now();
+        let mut state = PlayerState::default();
+
+        assert_eq!(state.observe_rotation(45.0, 10.0, now, false), (false, false));
+        assert_eq!(
+            state.observe_rotation(45.0, 10.0, now + Duration::from_millis(50), false),
+            (true, false)
+        );
+        assert_eq!(
+            state.observe_rotation(46.0, 10.0, now + Duration::from_millis(100), false),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn modulo_360_signature_requires_a_large_yaw_delta_after_a_small_delta() {
+        let now = Instant::now();
+        let mut state = PlayerState::default();
+
+        assert_eq!(state.observe_rotation(0.0, 0.0, now, false), (false, false));
+        assert_eq!(
+            state.observe_rotation(330.0, 0.0, now + Duration::from_millis(50), false),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn teleport_and_vehicle_rotation_updates_are_exempt() {
+        let now = Instant::now();
+        let mut state = PlayerState::default();
+
+        state.reset_motion_windows();
+        assert_eq!(state.observe_rotation(90.0, 20.0, now, false), (false, false));
+        assert_eq!(
+            state.observe_rotation(90.0, 20.0, now + Duration::from_millis(20), true),
+            (false, false)
+        );
+    }
 }
