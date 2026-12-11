@@ -1,0 +1,659 @@
+use std::time::Instant;
+
+use pumpkin_plugin_api::{
+    Server,
+    events::{
+        BlockBreakEvent, BlockPlaceEvent, EventData, EventHandler, PacketReceivedEvent,
+        PacketSentEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
+        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
+        ClientboundPacket, JavaClientboundPacket, JavaServerboundPacket,
+    },
+    wit::pumpkin::plugin::event::EntityInteractionAction,
+};
+
+use crate::state::{PlayerState, SharedState};
+
+const MAX_WORLD_COORDINATE: f64 = 30_000_000.0;
+const MAX_SINGLE_MOVE: f64 = 32.0;
+const MAX_PACKET_PAYLOAD: usize = 1_048_576;
+const MAX_PACKETS_PER_SECOND: usize = 300;
+const MAX_MOVEMENT_PACKETS_PER_SECOND: usize = 45;
+const MAX_ATTACKS_PER_SECOND: usize = 25;
+const MAX_SWINGS_PER_SECOND: usize = 30;
+const MAX_CHAT_MESSAGES_PER_SECOND: usize = 6;
+const MAX_BLOCK_PLACES_PER_SECOND: usize = 24;
+const MAX_BLOCK_BREAKS_PER_SECOND: usize = 22;
+const MAX_INTERACT_DISTANCE: f64 = 4.0;
+const MAX_BLOCK_PLACE_DISTANCE: f64 = 7.0;
+
+type Position = (f64, f64, f64);
+
+fn finite_position(position: Position) -> bool {
+    position.0.is_finite() && position.1.is_finite() && position.2.is_finite()
+}
+
+fn distance(from: Position, to: Position) -> f64 {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let dz = to.2 - from.2;
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn horizontal_distance(from: Position, to: Position) -> f64 {
+    let dx = to.0 - from.0;
+    let dz = to.2 - from.2;
+    (dx * dx + dz * dz).sqrt()
+}
+
+fn report(state: &SharedState, player: &str, check: &'static str, detail: &str) {
+    let now = Instant::now();
+    let (level, should_alert) =
+        state.with_player(player, |player_state| player_state.record_violation(check, now));
+    if should_alert {
+        tracing::warn!(
+            target: "lightninggrim::checks",
+            player = %player,
+            check,
+            violations = level,
+            detail,
+            "LightningGrim check flagged"
+        );
+    }
+}
+
+/// Validates high-level movement, tracks a rolling movement budget and identifies
+/// sustained speeds that cannot be explained by ordinary server-side movement.
+pub(crate) struct MovementChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerMoveEvent> for MovementChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<PlayerMoveEvent>,
+    ) -> EventData<PlayerMoveEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        let from = event.from_position;
+        let to = event.to_position;
+
+        if !finite_position(from) || !finite_position(to) {
+            event.cancelled = true;
+            report(&self.state, &name, "BadPackets.InvalidPosition", "non-finite coordinates");
+            return event;
+        }
+
+        if [from.0, from.1, from.2, to.0, to.1, to.2]
+            .iter()
+            .any(|coordinate| coordinate.abs() > MAX_WORLD_COORDINATE)
+        {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "BadPackets.WorldBounds",
+                "coordinate exceeded the world safety bound",
+            );
+            return event;
+        }
+
+        let dx = horizontal_distance(from, to);
+        let dy = (to.1 - from.1).abs();
+        if dx > MAX_SINGLE_MOVE || dy > MAX_SINGLE_MOVE {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Movement.InvalidDelta",
+                "single movement update exceeded the hard displacement bound",
+            );
+            return event;
+        }
+
+        let now = Instant::now();
+        let one_second_distance = self
+            .state
+            .with_player(&name, |player_state| player_state.push_distance(now, dx));
+
+        // This is an alert-only threshold. It deliberately leaves room for
+        // sprinting, effects, server lag and protocol translation.
+        if one_second_distance > 24.0 {
+            report(
+                &self.state,
+                &name,
+                "Movement.Speed",
+                "rolling one-second horizontal displacement exceeded the conservative limit",
+            );
+        }
+
+        // A single unusually large vertical move is worth recording, but not
+        // cancelling: vehicles, knockback, bubble columns and server teleports
+        // must be excluded by a future prediction/compensation layer.
+        if dy > 4.0 {
+            report(
+                &self.state,
+                &name,
+                "Movement.VerticalAnomaly",
+                "large vertical displacement requires physics-context review",
+            );
+        }
+
+        event
+    }
+}
+
+/// Packet-level checks are the foundation for protocol, timer, packet-order and
+/// crash checks. Bedrock/Geyser packets are tracked for flood protection but
+/// excluded from Java-specific packet assumptions.
+pub(crate) struct PacketChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PacketReceivedEvent> for PacketChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<PacketReceivedEvent>,
+    ) -> EventData<PacketReceivedEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        let now = Instant::now();
+
+        if event.raw_payload.len() > MAX_PACKET_PAYLOAD {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Crash.OversizedPacket",
+                "serverbound payload exceeded 1 MiB",
+            );
+            return event;
+        }
+
+        let (packet_count, is_bedrock) = self.state.with_player(&name, |state| {
+            let count = PlayerState::push_time(&mut state.packet_times, now);
+            let bedrock = matches!(&event.packet, ServerboundPacket::Bedrock(_));
+            if bedrock {
+                state.is_bedrock = true;
+            }
+            (count, state.is_bedrock)
+        });
+
+        if packet_count > MAX_PACKETS_PER_SECOND {
+            report(
+                &self.state,
+                &name,
+                "Crash.PacketFlood",
+                "more than 300 incoming packets in a rolling second",
+            );
+            if packet_count > MAX_PACKETS_PER_SECOND * 2 {
+                event.cancelled = true;
+                return event;
+            }
+        }
+
+        if is_bedrock {
+            return event;
+        }
+
+        match &event.packet {
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerPosition(packet)) => {
+                if self.check_position(&name, packet.position, packet.collision, None) {
+                    event.cancelled = true;
+                }
+                self.track_movement_rate(&name, now);
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerPositionRotation(packet)) => {
+                if self.check_position(
+                    &name,
+                    packet.position,
+                    packet.collision,
+                    Some((packet.yaw, packet.pitch)),
+                ) {
+                    event.cancelled = true;
+                }
+                self.track_movement_rate(&name, now);
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
+                if !valid_rotation(packet.yaw, packet.pitch) {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidRotation",
+                        "rotation contained invalid pitch or non-finite angles",
+                    );
+                }
+                self.track_movement_rate(&name, now);
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SInteract(packet)) => {
+                if !(0..=2).contains(&packet.r_type) {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.InvalidInteract",
+                        "entity interaction type was outside the protocol enum",
+                    );
+                }
+                if let Some((x, y, z)) = packet.target_position {
+                    if !x.is_finite()
+                        || !y.is_finite()
+                        || !z.is_finite()
+                        || !(-0.1..=1.1).contains(&x)
+                        || !(-0.1..=1.1).contains(&y)
+                        || !(-0.1..=1.1).contains(&z)
+                    {
+                        event.cancelled = true;
+                        report(
+                            &self.state,
+                            &name,
+                            "Combat.InvalidInteractCursor",
+                            "interact-at cursor was outside the target bounding box",
+                        );
+                    }
+                }
+                if packet.r_type == 1 {
+                    self.track_attack(&name, now);
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SAttack(_)) => {
+                self.track_attack(&name, now);
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SSwingArm(packet)) => {
+                let _ = packet.hand;
+                let swings = self.state.with_player(&name, |state| {
+                    PlayerState::push_time(&mut state.swing_times, now)
+                });
+                if swings > MAX_SWINGS_PER_SECOND {
+                    report(
+                        &self.state,
+                        &name,
+                        "Combat.AutoClicker",
+                        "swing-animation rate exceeded 30 per second",
+                    );
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
+                let (x, y, z) = packet.cursor_pos;
+                if !(0..=5).contains(&packet.face)
+                    || !x.is_finite()
+                    || !y.is_finite()
+                    || !z.is_finite()
+                    || !(-0.1..=1.1).contains(&x)
+                    || !(-0.1..=1.1).contains(&y)
+                    || !(-0.1..=1.1).contains(&z)
+                {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "Scaffolding.InvalidPlaceCursor",
+                        "block-use face or cursor position was invalid",
+                    );
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SKeepAlive(packet)) => {
+                let known = self.state.with_player(&name, |state| {
+                    if !state.keepalive_tracking_started {
+                        return true;
+                    }
+                    state.outstanding_keepalives.remove(&packet.keep_alive_id)
+                });
+                if !known {
+                    report(
+                        &self.state,
+                        &name,
+                        "PacketOrder.KeepAlive",
+                        "received a keep-alive response that was not outstanding",
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        event
+    }
+}
+
+impl PacketChecks {
+    fn check_position(
+        &self,
+        player: &str,
+        position: Position,
+        collision: u8,
+        rotation: Option<(f32, f32)>,
+    ) -> bool {
+        let mut invalid = false;
+        if !finite_position(position)
+            || [position.0, position.1, position.2]
+                .iter()
+                .any(|coordinate| coordinate.abs() > MAX_WORLD_COORDINATE)
+        {
+            invalid = true;
+            report(
+                &self.state,
+                player,
+                "BadPackets.InvalidPosition",
+                "movement packet contained an invalid coordinate",
+            );
+        }
+        // Pumpkin's v0.1 WIT describes two known collision bits:
+        // bit 0 = on-ground, bit 1 = in-wall.
+        if collision & !0b11 != 0 {
+            invalid = true;
+            report(
+                &self.state,
+                player,
+                "BadPackets.InvalidCollisionFlags",
+                "movement packet contained reserved collision flag bits",
+            );
+        }
+        if let Some((yaw, pitch)) = rotation {
+            if !valid_rotation(yaw, pitch) {
+                invalid = true;
+                report(
+                    &self.state,
+                    player,
+                    "BadPackets.InvalidRotation",
+                    "movement packet contained invalid rotation",
+                );
+            }
+        }
+        invalid
+    }
+
+    fn track_movement_rate(&self, player: &str, now: Instant) {
+        let count = self.state.with_player(player, |state| {
+            PlayerState::push_time(&mut state.movement_packet_times, now)
+        });
+        if count > MAX_MOVEMENT_PACKETS_PER_SECOND {
+            report(
+                &self.state,
+                player,
+                "Timer.MovementPacketRate",
+                "movement packet rate exceeded 45 per second",
+            );
+        }
+    }
+
+    fn track_attack(&self, player: &str, now: Instant) {
+        let count = self.state.with_player(player, |state| {
+            PlayerState::push_time(&mut state.attack_times, now)
+        });
+        if count > MAX_ATTACKS_PER_SECOND {
+            report(
+                &self.state,
+                player,
+                "Combat.MultiActions",
+                "attack packet rate exceeded 25 per second",
+            );
+        }
+    }
+}
+
+fn valid_rotation(yaw: f32, pitch: f32) -> bool {
+    yaw.is_finite() && pitch.is_finite() && pitch.abs() <= 90.0
+}
+
+/// Observe outbound keep-alives so the inbound handler can detect responses
+/// that do not match an outstanding transaction.
+pub(crate) struct PacketOrderChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PacketSentEvent> for PacketOrderChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PacketSentEvent>,
+    ) -> EventData<PacketSentEvent> {
+        let name = event.player.get_name();
+        if let ClientboundPacket::Java(JavaClientboundPacket::CKeepAlive(packet)) = &event.packet {
+            self.state.with_player(&name, |state| {
+                state.keepalive_tracking_started = true;
+                state.outstanding_keepalives.insert(packet.keep_alive_id);
+                while state.outstanding_keepalives.len() > 32 {
+                    if let Some(oldest) = state.outstanding_keepalives.iter().next().copied() {
+                        state.outstanding_keepalives.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+            });
+        }
+        event
+    }
+}
+
+/// Reach and target validation. This is intentionally alert-only: Pumpkin's
+/// current API exposes a ray trace but not Grim's per-client historical hitbox
+/// and latency-compensated entity replica.
+pub(crate) struct CombatChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerInteractEntityEvent> for CombatChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<PlayerInteractEntityEvent>,
+    ) -> EventData<PlayerInteractEntityEvent> {
+        if event.cancelled || event.action != EntityInteractionAction::Attack {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        if self.state.is_bedrock(&name) {
+            return event;
+        }
+
+        let player_entity = event.player.as_entity();
+        if player_entity.get_id() as i32 == event.entity_id {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Combat.SelfInteract",
+                "player attempted to interact with its own entity id",
+            );
+            return event;
+        }
+
+        if let Some(hit) = player_entity.ray_trace_entity(6.0) {
+            if hit.entity.get_id() as i32 == event.entity_id && hit.distance > MAX_INTERACT_DISTANCE {
+                event.cancelled = true;
+                report(
+                    &self.state,
+                    &name,
+                    "Combat.Reach",
+                    "target ray-trace distance exceeded the conservative 4-block limit",
+                );
+            }
+        }
+
+        event
+    }
+}
+
+/// Place-distance and rapid-place checks. Only impossible distances are cancelled;
+/// high placement rates are logged without assuming a specific bridging style.
+pub(crate) struct BlockPlaceChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<BlockPlaceEvent> for BlockPlaceChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<BlockPlaceEvent>,
+    ) -> EventData<BlockPlaceEvent> {
+        if event.cancelled || !event.can_build {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        if self.state.is_bedrock(&name) {
+            return event;
+        }
+
+        let position = event.player.get_position();
+        let target = (
+            f64::from(event.block_pos.x) + 0.5,
+            f64::from(event.block_pos.y) + 0.5,
+            f64::from(event.block_pos.z) + 0.5,
+        );
+        if !finite_position(position) || distance(position, target) > MAX_BLOCK_PLACE_DISTANCE {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Scaffolding.FarPlace",
+                "block placement was outside the conservative reach bound",
+            );
+            return event;
+        }
+
+        let count = self.state.with_player(&name, |state| {
+            PlayerState::push_time(&mut state.place_times, Instant::now())
+        });
+        if count > MAX_BLOCK_PLACES_PER_SECOND {
+            report(
+                &self.state,
+                &name,
+                "Scaffolding.MultiPlace",
+                "block placement rate exceeded 24 per second",
+            );
+        }
+        event
+    }
+}
+
+pub(crate) struct BlockBreakChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<BlockBreakEvent> for BlockBreakChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<BlockBreakEvent>,
+    ) -> EventData<BlockBreakEvent> {
+        if let Some(player) = event.player.as_ref() {
+            let name = player.get_name();
+            if !self.state.is_bedrock(&name) {
+                let count = self.state.with_player(&name, |state| {
+                    PlayerState::push_time(&mut state.break_times, Instant::now())
+                });
+                if count > MAX_BLOCK_BREAKS_PER_SECOND {
+                    report(
+                        &self.state,
+                        &name,
+                        "Breaking.MultiBreak",
+                        "block-break event rate exceeded 22 per second",
+                    );
+                }
+            }
+        }
+        event
+    }
+}
+
+pub(crate) struct ChatChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerChatEvent> for ChatChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<PlayerChatEvent>,
+    ) -> EventData<PlayerChatEvent> {
+        if event.cancelled {
+            return event;
+        }
+        let name = event.player.get_name();
+        let count = self.state.with_player(&name, |state| {
+            PlayerState::push_time(&mut state.chat_times, Instant::now())
+        });
+        if count > MAX_CHAT_MESSAGES_PER_SECOND {
+            report(
+                &self.state,
+                &name,
+                "Chat.Rate",
+                "chat rate exceeded 6 messages per second",
+            );
+        }
+        if count > MAX_CHAT_MESSAGES_PER_SECOND * 2 {
+            event.cancelled = true;
+        }
+        event
+    }
+}
+
+pub(crate) struct SprintChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerToggleSprintEvent> for SprintChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerToggleSprintEvent>,
+    ) -> EventData<PlayerToggleSprintEvent> {
+        let name = event.player.get_name();
+        let count = self.state.with_player(&name, |state| {
+            PlayerState::push_time(&mut state.sprint_toggle_times, Instant::now())
+        });
+        if count > 12 {
+            report(
+                &self.state,
+                &name,
+                "Sprint.ToggleRate",
+                "sprint state changed more than 12 times in one second",
+            );
+        }
+        event
+    }
+}
+
+pub(crate) struct TeleportReset {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerTeleportEvent> for TeleportReset {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerTeleportEvent>,
+    ) -> EventData<PlayerTeleportEvent> {
+        if !event.cancelled {
+            let name = event.player.get_name();
+            self.state
+                .with_player(&name, PlayerState::reset_motion_windows);
+        }
+        event
+    }
+}
+
+pub(crate) struct PlayerCleanup {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerLeaveEvent>,
+    ) -> EventData<PlayerLeaveEvent> {
+        self.state.remove_player(&event.player.get_name());
+        event
+    }
+}

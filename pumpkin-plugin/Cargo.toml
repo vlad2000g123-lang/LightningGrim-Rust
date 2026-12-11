@@ -9,8 +9,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# Pumpkin 0.2.2 uses the v0.2 WIT plugin ABI. Pin the exact released commit:
-# the crates.io 0.2.1 package still exposes the older v0.1 interface.
+# Pin the released Pumpkin 0.2.2 source and the WIT bindings it actually generates
+# (pumpkin-plugin-wit/v0.1); the newer v0.2 schema is not the selected SDK ABI.
 pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "eda69440e6369c5f8a05c3f69fc809c40dab93a6", package = "pumpkin-plugin-api" }
 tracing = "0.1"
 
