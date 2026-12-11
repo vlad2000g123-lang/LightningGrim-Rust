@@ -10,8 +10,8 @@ mod state;
 use pumpkin_plugin_api::{
     Context, Plugin, PluginMetadata, Result,
     events::{
-        BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent, PacketSentEvent,
-        InventoryClickEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
+        BlockBreakEvent, BlockPlaceEvent, EventPriority, InventoryClickEvent, PacketReceivedEvent,
+        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
         PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
         PlayerToggleSprintEvent, PlayerVelocityEvent,
     },
@@ -20,8 +20,8 @@ use pumpkin_plugin_api::{
 
 use checks::{
     AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, InventoryChecks,
-    MovementChecks, PacketChecks, PacketOrderChecks, PlayerCleanup, PlayerInputChecks, SprintChecks,
-    TeleportReset, VelocityCompensation,
+    MovementChecks, PacketChecks, PacketOrderChecks, PlayerCleanup, PlayerInputChecks,
+    SprintChecks, TeleportReset, VelocityCompensation,
 };
 use physics::PhysicsMovementChecks;
 use state::SharedState;

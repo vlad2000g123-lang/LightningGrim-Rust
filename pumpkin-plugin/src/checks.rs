@@ -5,8 +5,8 @@ use pumpkin_plugin_api::{
     common::BlockPos,
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
-        JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
-        InventoryClickEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
+        InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
+        PacketSentEvent, PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent,
         PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent,
         PlayerToggleSprintEvent, PlayerVelocityEvent, ServerboundPacket,
     },

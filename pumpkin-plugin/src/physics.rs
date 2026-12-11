@@ -413,7 +413,8 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             ))
         });
 
-        let Some((previous_position, previous_velocity, known_input, prior_streak, using_item)) = snapshot
+        let Some((previous_position, previous_velocity, known_input, prior_streak, using_item)) =
+            snapshot
         else {
             return event;
         };
