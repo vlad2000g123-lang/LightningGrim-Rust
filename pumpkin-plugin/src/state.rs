@@ -156,12 +156,7 @@ impl PlayerState {
 
     /// Returns true if an item-use packet carries a rotation that disagrees with
     /// the most recent movement rotation from this client tick.
-    pub(crate) fn item_use_rotation_mismatch(
-        &self,
-        yaw: f32,
-        pitch: f32,
-        now: Instant,
-    ) -> bool {
+    pub(crate) fn item_use_rotation_mismatch(&self, yaw: f32, pitch: f32, now: Instant) -> bool {
         let Some((last_yaw, last_pitch)) = self.last_rotation else {
             return false;
         };
