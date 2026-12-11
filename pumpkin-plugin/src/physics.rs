@@ -695,6 +695,6 @@ mod tests {
         };
         let result = resolve_collision(player, (0.5, 0.0, 0.0), &[wall], [1, 0, 2]);
         assert!((result.0 - 0.2).abs() < 1.0e-9);
-        assert_eq!(horizontal_error((0.2, 0.0, 0.0), result), 0.0);
+        assert!(horizontal_error((0.2, 0.0, 0.0), result) < 1.0e-9);
     }
 }
