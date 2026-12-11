@@ -14,7 +14,7 @@ anti-cheat baseline. It must not be described as a complete GrimAC replacement.
 | Crash | incoming payload cap and packet-rate flood guard |
 | Timer | movement packet rate window (not transaction-clock prediction) |
 | Movement | invalid movement cancellation, rolling speed budget and vertical anomaly alerts; not Grim's full vanilla simulation |
-| PacketOrder | outbound/inbound keep-alive matching, dig start/cancel/finish target consistency and destroy-direction tracking |
+| PacketOrder | keep-alive sequencing, acknowledged block-update/unload queue, dig start/cancel/finish target consistency and destroy-direction tracking |
 | Combat | self-interact guard, ray-traced reach check, attack CPS and animation-event swing CPS |
 | Scaffolding | place cursor/face validation, placement reach and rapid-place alert |
 | Breaking | rapid block-break event alert and start/finish digging interval check (FastBreak alert-only) |
@@ -53,8 +53,11 @@ dedicated Rust implementations and compatibility testing:
 
 - **Movement prediction:** vanilla physics simulation, collision ordering, fluids, webs, ladders,
   slime/honey, vehicles, elytra, effects, version-specific attributes and setback/rewind.
-- **World replication and latency compensation:** per-player block/entity snapshots, delayed world
-  changes, transaction clocks, knockback/explosion tracking and inventory state.
+- **World replication and latency compensation:** full per-player chunk palettes/entity snapshots,
+  delayed multi-block/chunk updates, transaction clocks, knockback/explosion tracking and inventory
+  state. The current release exposes block update/unload packets and keep-alives, which are queued
+  until their acknowledgement; it does not expose a typed chunk-data clientbound variant, so full
+  chunk palette replication and historical collision reconstruction are still missing.
 - **Combat:** complete Reach/Hitboxes/WallHit/EntityPierce/MultiInteract family using historical
   hitboxes and latency-compensated entity state.
 - **Packet checks:** remaining BadPackets A-Z, PacketOrder A-P, transaction sequencing, protocol

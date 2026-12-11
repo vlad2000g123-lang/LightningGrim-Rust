@@ -7,6 +7,18 @@ use std::{
 const WINDOW: Duration = Duration::from_secs(1);
 const ALERT_COOLDOWN: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorldUpdate {
+    Block {
+        position: (i32, i32, i32),
+        state_id: i32,
+    },
+    UnloadChunk {
+        x: i32,
+        z: i32,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct PlayerState {
     pub(crate) is_bedrock: bool,
@@ -21,6 +33,10 @@ pub(crate) struct PlayerState {
     pub(crate) sprint_toggle_times: VecDeque<Instant>,
     pub(crate) outstanding_keepalives: HashSet<i64>,
     pub(crate) keepalive_tracking_started: bool,
+    pub(crate) pending_world_updates: VecDeque<WorldUpdate>,
+    pub(crate) pending_world_transactions: VecDeque<(i64, Vec<WorldUpdate>)>,
+    pub(crate) confirmed_block_states: HashMap<(i32, i32, i32), i32>,
+    pub(crate) unloaded_chunks: HashSet<(i32, i32)>,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     pub(crate) unsupported_ground_claims: u8,
     violation_levels: HashMap<&'static str, u32>,
@@ -71,6 +87,73 @@ impl PlayerState {
     pub(crate) fn reset_motion_windows(&mut self) {
         self.movement_packet_times.clear();
         self.movement_distances.clear();
+    }
+
+    pub(crate) fn stage_world_update(&mut self, update: WorldUpdate) {
+        self.pending_world_updates.push_back(update);
+    }
+
+    /// The keep-alive is sent after the updates already queued on the connection.
+    /// Its acknowledgement therefore confirms all updates in the checkpoint.
+    pub(crate) fn checkpoint_world_updates(&mut self, keep_alive_id: i64) {
+        let updates = self.pending_world_updates.drain(..).collect();
+        self.pending_world_transactions
+            .push_back((keep_alive_id, updates));
+        self.outstanding_keepalives.insert(keep_alive_id);
+        self.keepalive_tracking_started = true;
+
+        // Bound memory if a client stops acknowledging packets.
+        while self.pending_world_transactions.len() > 64 {
+            if let Some((expired_id, _)) = self.pending_world_transactions.pop_front() {
+                self.outstanding_keepalives.remove(&expired_id);
+            }
+        }
+        while self.outstanding_keepalives.len() > 64 {
+            if let Some(oldest) = self.outstanding_keepalives.iter().next().copied() {
+                self.outstanding_keepalives.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Confirms queued world updates up to the matching keep-alive checkpoint.
+    /// Returns None for an unknown/expired ID, and Some(false) for an ACK which
+    /// arrived out of send order.
+    pub(crate) fn confirm_world_transaction(&mut self, keep_alive_id: i64) -> Option<bool> {
+        let checkpoint_index = self
+            .pending_world_transactions
+            .iter()
+            .position(|(id, _)| *id == keep_alive_id)?;
+        let in_order = checkpoint_index == 0;
+
+        for _ in 0..=checkpoint_index {
+            let Some((id, updates)) = self.pending_world_transactions.pop_front() else {
+                break;
+            };
+            self.outstanding_keepalives.remove(&id);
+            for update in updates {
+                self.apply_confirmed_world_update(update);
+            }
+        }
+
+        Some(in_order)
+    }
+
+    fn apply_confirmed_world_update(&mut self, update: WorldUpdate) {
+        match update {
+            WorldUpdate::Block { position, state_id } => {
+                let chunk = (position.0.div_euclid(16), position.2.div_euclid(16));
+                self.unloaded_chunks.remove(&chunk);
+                self.confirmed_block_states.insert(position, state_id);
+            }
+            WorldUpdate::UnloadChunk { x, z } => {
+                self.unloaded_chunks.insert((x, z));
+                self.confirmed_block_states.retain(|(block_x, _, block_z), _| {
+                    block_x.div_euclid(16) != x || block_z.div_euclid(16) != z
+                });
+            }
+        }
     }
 }
 
@@ -142,4 +225,69 @@ mod tests {
             2.0
         );
     }
+
+    #[test]
+    fn world_updates_are_not_visible_before_keepalive_ack() {
+        use super::WorldUpdate;
+
+        let mut state = PlayerState::default();
+        let position = (12, 64, -4);
+        state.stage_world_update(WorldUpdate::Block {
+            position,
+            state_id: 42,
+        });
+        state.checkpoint_world_updates(100);
+
+        assert!(!state.confirmed_block_states.contains_key(&position));
+        assert!(state.outstanding_keepalives.contains(&100));
+
+        assert_eq!(state.confirm_world_transaction(100), Some(true));
+        assert_eq!(state.confirmed_block_states.get(&position), Some(&42));
+        assert!(!state.outstanding_keepalives.contains(&100));
+    }
+
+    #[test]
+    fn world_transactions_apply_updates_in_send_order() {
+        use super::WorldUpdate;
+
+        let mut state = PlayerState::default();
+        let first = (0, 64, 0);
+        let second = (1, 64, 0);
+        state.stage_world_update(WorldUpdate::Block {
+            position: first,
+            state_id: 1,
+        });
+        state.checkpoint_world_updates(200);
+        state.stage_world_update(WorldUpdate::Block {
+            position: second,
+            state_id: 2,
+        });
+        state.checkpoint_world_updates(201);
+
+        assert_eq!(state.confirm_world_transaction(201), Some(false));
+        assert_eq!(state.confirmed_block_states.get(&first), Some(&1));
+        assert_eq!(state.confirmed_block_states.get(&second), Some(&2));
+    }
+
+    #[test]
+    fn unload_chunk_removes_confirmed_block_overrides() {
+        use super::WorldUpdate;
+
+        let mut state = PlayerState::default();
+        let position = (18, 70, -3);
+        state.stage_world_update(WorldUpdate::Block {
+            position,
+            state_id: 7,
+        });
+        state.checkpoint_world_updates(300);
+        state.confirm_world_transaction(300);
+
+        state.stage_world_update(WorldUpdate::UnloadChunk { x: 1, z: -1 });
+        state.checkpoint_world_updates(301);
+        state.confirm_world_transaction(301);
+
+        assert!(!state.confirmed_block_states.contains_key(&position));
+        assert!(state.unloaded_chunks.contains(&(1, -1)));
+    }
+
 }

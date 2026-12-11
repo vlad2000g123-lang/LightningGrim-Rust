@@ -13,7 +13,7 @@ use pumpkin_plugin_api::{
     wit::pumpkin::plugin::event::EntityInteractionAction,
 };
 
-use crate::state::{PlayerState, SharedState};
+use crate::state::{PlayerState, SharedState, WorldUpdate};
 
 const MAX_WORLD_COORDINATE: f64 = 30_000_000.0;
 const MAX_SINGLE_MOVE: f64 = 32.0;
@@ -324,19 +324,26 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 }
             }
             ServerboundPacket::Java(JavaServerboundPacket::SKeepAlive(packet)) => {
-                let known = self.state.with_player(&name, |state| {
+                let confirmation = self.state.with_player(&name, |state| {
                     if !state.keepalive_tracking_started {
-                        return true;
+                        return Some(true);
                     }
-                    state.outstanding_keepalives.remove(&packet.keep_alive_id)
+                    state.confirm_world_transaction(packet.keep_alive_id)
                 });
-                if !known {
-                    report(
+                match confirmation {
+                    Some(true) => {}
+                    Some(false) => report(
+                        &self.state,
+                        &name,
+                        "PacketOrder.KeepAlive",
+                        "keep-alive acknowledgement arrived out of send order",
+                    ),
+                    None => report(
                         &self.state,
                         &name,
                         "PacketOrder.KeepAlive",
                         "received a keep-alive response that was not outstanding",
-                    );
+                    ),
                 }
             }
             _ => {}
@@ -661,17 +668,27 @@ impl EventHandler<PacketSentEvent> for PacketOrderChecks {
         event: EventData<PacketSentEvent>,
     ) -> EventData<PacketSentEvent> {
         let name = event.player.get_name();
+        if let ClientboundPacket::Java(JavaClientboundPacket::CBlockUpdate(packet)) = &event.packet {
+            self.state.with_player(&name, |state| {
+                state.stage_world_update(WorldUpdate::Block {
+                    position: packet.location,
+                    state_id: packet.state_id,
+                });
+            });
+        }
+
+        if let ClientboundPacket::Java(JavaClientboundPacket::CUnloadChunk(packet)) = &event.packet {
+            self.state.with_player(&name, |state| {
+                state.stage_world_update(WorldUpdate::UnloadChunk {
+                    x: packet.x,
+                    z: packet.z,
+                });
+            });
+        }
+
         if let ClientboundPacket::Java(JavaClientboundPacket::CKeepAlive(packet)) = &event.packet {
             self.state.with_player(&name, |state| {
-                state.keepalive_tracking_started = true;
-                state.outstanding_keepalives.insert(packet.keep_alive_id);
-                while state.outstanding_keepalives.len() > 32 {
-                    if let Some(oldest) = state.outstanding_keepalives.iter().next().copied() {
-                        state.outstanding_keepalives.remove(&oldest);
-                    } else {
-                        break;
-                    }
-                }
+                state.checkpoint_world_updates(packet.keep_alive_id);
             });
         }
         event
