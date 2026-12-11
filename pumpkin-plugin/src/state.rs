@@ -57,7 +57,13 @@ pub(crate) struct PlayerState {
     pub(crate) last_rotation: Option<(f32, f32)>,
     pub(crate) last_delta_yaw: f32,
     pub(crate) aim_exempt_until: Option<Instant>,
+    pub(crate) last_rotation_at: Option<Instant>,
     pub(crate) last_held_slot: Option<i32>,
+    pub(crate) last_sprinting: Option<bool>,
+    pub(crate) last_sneaking: Option<bool>,
+    pub(crate) sprint_action_seen: bool,
+    pub(crate) sneak_action_seen: bool,
+    pub(crate) player_input_seen: bool,
     violation_levels: HashMap<&'static str, u32>,
     last_alerts: HashMap<&'static str, Instant>,
 }
@@ -131,6 +137,7 @@ impl PlayerState {
 
         if exempt || teleport_exempt {
             self.last_rotation = Some((yaw, pitch));
+            self.last_rotation_at = Some(now);
             self.last_delta_yaw = 0.0;
             return (false, false);
         }
@@ -142,8 +149,39 @@ impl PlayerState {
             && self.last_delta_yaw.abs() < 30.0;
 
         self.last_rotation = Some((yaw, pitch));
+        self.last_rotation_at = Some(now);
         self.last_delta_yaw = delta_yaw;
         (duplicate, modulo_360)
+    }
+
+    /// Returns true if an item-use packet carries a rotation that disagrees with
+    /// the most recent movement rotation from this client tick.
+    pub(crate) fn item_use_rotation_mismatch(
+        &self,
+        yaw: f32,
+        pitch: f32,
+        now: Instant,
+    ) -> bool {
+        let Some((last_yaw, last_pitch)) = self.last_rotation else {
+            return false;
+        };
+        let Some(last_at) = self.last_rotation_at else {
+            return false;
+        };
+        now.saturating_duration_since(last_at) <= Duration::from_millis(150)
+            && ((yaw - last_yaw).abs() > 0.001 || (pitch - last_pitch).abs() > 0.001)
+    }
+
+    pub(crate) fn observe_sprint_state(&mut self, sprinting: bool) -> bool {
+        let duplicate = self.last_sprinting == Some(sprinting);
+        self.last_sprinting = Some(sprinting);
+        duplicate
+    }
+
+    pub(crate) fn observe_sneak_state(&mut self, sneaking: bool) -> bool {
+        let duplicate = self.last_sneaking == Some(sneaking);
+        self.last_sneaking = Some(sneaking);
+        duplicate
     }
 
     pub(crate) fn stage_world_update(&mut self, update: WorldUpdate) {
@@ -452,6 +490,26 @@ mod tests {
             state.observe_rotation(46.0, 10.0, now + Duration::from_millis(100), false),
             (false, false)
         );
+    }
+
+    #[test]
+    fn sprint_and_sneak_state_checks_only_flag_repeated_states() {
+        let mut state = PlayerState::default();
+        assert!(!state.observe_sprint_state(true));
+        assert!(state.observe_sprint_state(true));
+        assert!(!state.observe_sprint_state(false));
+        assert!(!state.observe_sneak_state(true));
+        assert!(state.observe_sneak_state(true));
+        assert!(!state.observe_sneak_state(false));
+    }
+
+    #[test]
+    fn use_item_rotation_comparison_expires_after_the_tick_window() {
+        let now = Instant::now();
+        let mut state = PlayerState::default();
+        state.observe_rotation(10.0, 20.0, now, false);
+        assert!(state.item_use_rotation_mismatch(11.0, 20.0, now + Duration::from_millis(20)));
+        assert!(!state.item_use_rotation_mismatch(11.0, 20.0, now + Duration::from_millis(200)));
     }
 
     #[test]
