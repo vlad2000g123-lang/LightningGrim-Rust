@@ -53,6 +53,10 @@ pub(crate) struct PlayerState {
     pub(crate) physics_mismatch_streak: u8,
     pub(crate) elytra_boost_until: Option<Instant>,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
+    pub(crate) active_dig_predicted_ms: Option<f64>,
+    pub(crate) last_finish_break_at: Option<Instant>,
+    pub(crate) fast_break_balance_ms: f64,
+    pub(crate) break_delay_balance_ms: f64,
     pub(crate) unsupported_ground_claims: u8,
     pub(crate) last_rotation: Option<(f32, f32)>,
     pub(crate) last_delta_yaw: f32,
@@ -121,6 +125,11 @@ impl PlayerState {
         self.physics_position = None;
         self.physics_last_at = None;
         self.physics_mismatch_streak = 0;
+        self.active_dig = None;
+        self.active_dig_predicted_ms = None;
+        self.fast_break_balance_ms = 0.0;
+        self.break_delay_balance_ms = 0.0;
+        self.last_finish_break_at = None;
         self.last_rotation = None;
         self.last_delta_yaw = 0.0;
         // Grim exempts the first rotation update after a server teleport.
