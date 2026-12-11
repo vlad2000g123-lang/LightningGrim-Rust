@@ -91,6 +91,40 @@ fn ray_box_intersection_distance(
     (far >= 0.0).then_some(near.max(0.0))
 }
 
+fn cursor_hits_selected_face(
+    cursor: Position,
+    face: i32,
+    min: Position,
+    max: Position,
+) -> bool {
+    const FACE_EPSILON: f64 = 0.04;
+    let within = |value: f64, low: f64, high: f64| {
+        value >= low - FACE_EPSILON && value <= high + FACE_EPSILON
+    };
+
+    match face {
+        0 => (cursor.1 - min.1).abs() <= FACE_EPSILON
+            && within(cursor.0, min.0, max.0)
+            && within(cursor.2, min.2, max.2),
+        1 => (cursor.1 - max.1).abs() <= FACE_EPSILON
+            && within(cursor.0, min.0, max.0)
+            && within(cursor.2, min.2, max.2),
+        2 => (cursor.2 - min.2).abs() <= FACE_EPSILON
+            && within(cursor.0, min.0, max.0)
+            && within(cursor.1, min.1, max.1),
+        3 => (cursor.2 - max.2).abs() <= FACE_EPSILON
+            && within(cursor.0, min.0, max.0)
+            && within(cursor.1, min.1, max.1),
+        4 => (cursor.0 - min.0).abs() <= FACE_EPSILON
+            && within(cursor.1, min.1, max.1)
+            && within(cursor.2, min.2, max.2),
+        5 => (cursor.0 - max.0).abs() <= FACE_EPSILON
+            && within(cursor.1, min.1, max.1)
+            && within(cursor.2, min.2, max.2),
+        _ => false,
+    }
+}
+
 fn point_aabb_distance(point: Position, min: Position, max: Position) -> f64 {
     let closest = (
         point.0.clamp(min.0, max.0),
@@ -604,6 +638,91 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                             || shape.min.2 < -0.001
                     });
                 let max_bound = if is_extended { 1.5 } else { 1.0 };
+                if !clicked_block.collision_shapes.is_empty()
+                    && !clicked_block.collision_shapes.iter().any(|shape| {
+                        cursor_hits_selected_face(
+                            packet.cursor_pos,
+                            packet.face,
+                            shape.min,
+                            shape.max,
+                        )
+                    })
+                {
+                    report(
+                        &self.state,
+                        &name,
+                        "Scaffolding.PositionPlace",
+                        "cursor point did not lie on the selected face of any block collision shape",
+                    );
+                }
+
+                // PositionPlace and RotationPlace both have to account for the
+                // player already intersecting the clicked block. In that case the
+                // server may legitimately accept an interaction through its shape.
+                let entity = event.player.as_entity();
+                if clicked_block.block_name != "minecraft:scaffolding"
+                    && entity.get_vehicle().is_none()
+                {
+                    let eye = entity.get_eye_position();
+                    let block_min = (
+                        f64::from(clicked_position.x),
+                        f64::from(clicked_position.y),
+                        f64::from(clicked_position.z),
+                    );
+                    let block_max = (
+                        block_min.0 + 1.0,
+                        block_min.1 + 1.0,
+                        block_min.2 + 1.0,
+                    );
+                    let eye_inside = eye.0 >= block_min.0
+                        && eye.0 <= block_max.0
+                        && eye.1 >= block_min.1
+                        && eye.1 <= block_max.1
+                        && eye.2 >= block_min.2
+                        && eye.2 <= block_max.2;
+
+                    if !eye_inside {
+                        let current_rotation =
+                            (event.player.get_yaw(), event.player.get_pitch());
+                        let previous_rotation = self
+                            .state
+                            .with_player(&name, |state| state.last_rotation);
+                        let mut rotations = vec![current_rotation];
+                        if let Some(previous) = previous_rotation {
+                            if previous != current_rotation {
+                                rotations.push(previous);
+                            }
+                        }
+
+                        let reach = entity
+                            .as_living()
+                            .map(|living| {
+                                living.get_attribute_value(Attribute::BlockInteractionRange)
+                            })
+                            .filter(|value| value.is_finite() && *value > 0.0)
+                            .unwrap_or(4.5);
+                        let rotation_hit = rotations.into_iter().any(|(yaw, pitch)| {
+                            let direction = look_direction(yaw, pitch);
+                            ray_box_intersection_distance(
+                                eye,
+                                direction,
+                                block_min,
+                                block_max,
+                            )
+                            .is_some_and(|distance| distance <= reach + 0.15)
+                        });
+
+                        if !rotation_hit {
+                            report(
+                                &self.state,
+                                &name,
+                                "Scaffolding.RotationPlace",
+                                "neither the current nor previous client rotation intersected the target block",
+                            );
+                        }
+                    }
+                }
+
                 if !(0..=1).contains(&packet.hand)
                     || !(0..=5).contains(&packet.face)
                     || !valid_place_cursor(max_bound, packet.cursor_pos)
@@ -1715,6 +1834,37 @@ mod reach_geometry_tests {
             (0.5, 2.0, 4.0),
         );
         assert_eq!(hit, Some(0.0));
+    }
+}
+
+#[cfg(test)]
+mod placement_geometry_tests {
+    use super::cursor_hits_selected_face;
+
+    #[test]
+    fn cursor_matches_each_standard_block_face() {
+        let min = (0.0, 0.0, 0.0);
+        let max = (1.0, 1.0, 1.0);
+        assert!(cursor_hits_selected_face((0.5, 0.0, 0.5), 0, min, max));
+        assert!(cursor_hits_selected_face((0.5, 1.0, 0.5), 1, min, max));
+        assert!(cursor_hits_selected_face((0.5, 0.5, 0.0), 2, min, max));
+        assert!(cursor_hits_selected_face((0.5, 0.5, 1.0), 3, min, max));
+        assert!(cursor_hits_selected_face((0.0, 0.5, 0.5), 4, min, max));
+        assert!(cursor_hits_selected_face((1.0, 0.5, 0.5), 5, min, max));
+    }
+
+    #[test]
+    fn cursor_must_lie_on_selected_face_and_inside_shape() {
+        let min = (0.0, 0.0, 0.0);
+        let max = (1.0, 0.5, 1.0);
+        assert!(cursor_hits_selected_face((0.5, 0.5, 0.5), 1, min, max));
+        assert!(!cursor_hits_selected_face((0.5, 1.0, 0.5), 1, min, max));
+        assert!(!cursor_hits_selected_face((1.0, 0.4, 0.5), 4, min, max));
+    }
+
+    #[test]
+    fn unknown_faces_never_match() {
+        assert!(!cursor_hits_selected_face((0.5, 0.0, 0.5), 255, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)));
     }
 }
 
