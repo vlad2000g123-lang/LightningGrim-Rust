@@ -498,6 +498,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                     packet.status,
                     packet.position,
                     packet.face,
+                    packet.sequence,
                     now,
                     &mut event.cancelled,
                 );
@@ -700,18 +701,32 @@ impl PacketChecks {
         status: i32,
         position: (i32, i32, i32),
         face: u8,
+        sequence: i32,
         now: Instant,
         cancelled: &mut bool,
     ) {
-        // Pumpkin normalizes the Java 26.3 action ordinal before exposing the
-        // packet in its v0.1 WIT API. Only digging actions use a block face.
-        if matches!(status, 0 | 1 | 2 | 8) && face > 5 {
+        // Pumpkin exposes the Java player-action status ordinal and the decoded
+        // position/face/sequence fields. Digging and destroy-direction actions may
+        // address a block; drop/release/swap actions use the protocol's zero target.
+        let is_digging = matches!(status, 0 | 1 | 2);
+        let is_direction_change = status == 8;
+        let invalid_face = if is_digging || is_direction_change {
+            face > 5
+        } else {
+            face != 0
+        };
+        let invalid_non_dig_target = !is_digging
+            && !is_direction_change
+            && (position != (0, 0, 0) || sequence != 0);
+        let invalid_cancel_sequence = status == 1 && sequence != 0;
+
+        if invalid_face || invalid_non_dig_target || invalid_cancel_sequence {
             *cancelled = true;
             report(
                 &self.state,
                 player,
-                "BadPackets.InvalidDigFace",
-                "digging packet used an invalid block face",
+                "BadPackets.InvalidDig",
+                "player-action packet contained an invalid face, target position, or sequence",
             );
             return;
         }
