@@ -217,6 +217,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.state.with_player(&name, |state| {
                     state.sprint_action_seen = false;
                     state.sneak_action_seen = false;
+                    state.player_input_seen = false;
                 });
                 self.check_timer(&name, now);
                 if self.check_position(&name, packet.position, packet.collision, None) {
@@ -918,6 +919,22 @@ impl EventHandler<PlayerInputEvent> for PlayerInputChecks {
         }
 
         let name = event.player.get_name();
+        let duplicate = self.state.with_player(&name, |state| {
+            let duplicate = state.player_input_seen;
+            state.player_input_seen = true;
+            duplicate
+        });
+        if duplicate {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "BadPackets.DuplicatePlayerInput",
+                "sent more than one player-input update before the next movement packet",
+            );
+            return event;
+        }
+
         match parse_input_bits(&event.input) {
             Some(bits) => self.state.with_player(&name, |state| {
                 state.input_bits = bits;
