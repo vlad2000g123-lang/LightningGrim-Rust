@@ -300,6 +300,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SInteract(packet)) => {
+                self.check_entity_target(&event.player, packet.entity_id, &name);
                 if !(0..=2).contains(&packet.r_type) {
                     event.cancelled = true;
                     report(
@@ -330,7 +331,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                     self.track_attack(&name, now);
                 }
             }
-            ServerboundPacket::Java(JavaServerboundPacket::SAttack(_)) => {
+            ServerboundPacket::Java(JavaServerboundPacket::SAttack(packet)) => {
+                self.check_entity_target(&event.player, packet.entity_id, &name);
                 self.track_attack(&name, now);
             }
 
@@ -590,6 +592,23 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+    fn check_entity_target(&self, player: &Player, target_id: i32, player_name: &str) {
+        let world = player.get_world();
+        let exists = world
+            .get_entities()
+            .iter()
+            .any(|entity| entity.get_id() as i32 == target_id);
+
+        if !exists {
+            report(
+                &self.state,
+                player_name,
+                "BadPackets.InvalidEntityTarget",
+                "attack or interact packet referenced an entity absent from the current server world",
+            );
+        }
+    }
+
     fn check_sequence(&self, player: &str, sequence: i32, cancelled: &mut bool) {
         let mismatch = self
             .state
