@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{
     Server,
-    common::BlockPos,
+    common::{BlockPos, EntityPose},
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         InventoryClickEvent, JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent,
@@ -236,6 +236,9 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 ) {
                     event.cancelled = true;
                 }
+                if valid_rotation(packet.yaw, packet.pitch) {
+                    self.check_aim_rotation(&event.player, &name, packet.yaw, packet.pitch);
+                }
                 self.check_ground_claim(
                     &event.player,
                     packet.position,
@@ -254,6 +257,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                         "BadPackets.InvalidRotation",
                         "rotation contained invalid pitch or non-finite angles",
                     );
+                } else {
+                    self.check_aim_rotation(&event.player, &name, packet.yaw, packet.pitch);
                 }
                 self.check_ground_claim(
                     &event.player,
@@ -298,6 +303,44 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_attack(&name, now);
             }
 
+            ServerboundPacket::Java(JavaServerboundPacket::SSetHeldItem(packet)) => {
+                let duplicate = self.state.with_player(&name, |state| {
+                    let duplicate = state.last_held_slot == Some(packet.slot);
+                    state.last_held_slot = Some(packet.slot);
+                    duplicate
+                });
+                if duplicate {
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.DuplicateSlot",
+                        "sent the same held hotbar slot more than once",
+                    );
+                }
+            }
+            ServerboundPacket::Java(JavaServerboundPacket::SPlayerCommand(packet)) => {
+                let own_entity_id = event.player.as_entity().get_id() as i32;
+                if packet.entity_id != own_entity_id {
+                    event.cancelled = true;
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.EntityActionId",
+                        "player-command packet referenced an entity other than the sender",
+                    );
+                } else if matches!(
+                    packet.action,
+                    pumpkin_plugin_api::java_packets::Action::LeaveBed
+                ) && event.player.as_entity().get_pose() != EntityPose::Sleeping
+                {
+                    report(
+                        &self.state,
+                        &name,
+                        "BadPackets.WakeNotSleeping",
+                        "attempted to leave a bed while the player was not sleeping",
+                    );
+                }
+            }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerAction(packet)) => {
                 self.check_dig_action(
                     &name,
@@ -364,6 +407,31 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+    fn check_aim_rotation(&self, player: &Player, name: &str, yaw: f32, pitch: f32) {
+        let now = Instant::now();
+        let in_vehicle = player.as_entity().get_vehicle().is_some();
+        let (duplicate, modulo_360) = self.state.with_player(name, |state| {
+            state.observe_rotation(yaw, pitch, now, in_vehicle)
+        });
+
+        if duplicate {
+            report(
+                &self.state,
+                name,
+                "Aim.DuplicateLook",
+                "rotation packet did not change yaw or pitch",
+            );
+        }
+        if modulo_360 {
+            report(
+                &self.state,
+                name,
+                "Aim.Modulo360",
+                "sent a yaw snap above 320 degrees after a small prior yaw delta",
+            );
+        }
+    }
+
     fn check_timer(&self, player: &str, now: Instant) {
         let observation = self
             .state
