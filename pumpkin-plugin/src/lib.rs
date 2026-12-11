@@ -9,7 +9,7 @@ mod state;
 use pumpkin_plugin_api::{
     Context, Plugin, PluginMetadata, Result,
     events::{
-        BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent, PacketSentEvent,
+        BlockBreakEvent, BlockPlaceEvent, EventPriority, PacketReceivedEvent, PacketSentEvent, PlayerAnimationEvent,
         PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
         PlayerTeleportEvent, PlayerToggleSprintEvent,
     },
@@ -17,7 +17,7 @@ use pumpkin_plugin_api::{
 };
 
 use checks::{
-    BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, MovementChecks, PacketChecks,
+    AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, MovementChecks, PacketChecks,
     PacketOrderChecks, PlayerCleanup, SprintChecks, TeleportReset,
 };
 use state::SharedState;
@@ -73,6 +73,13 @@ impl Plugin for LightningGrimPumpkin {
             },
             EventPriority::High,
             true,
+        )?;
+        context.register_event_handler::<PlayerAnimationEvent, _>(
+            AnimationChecks {
+                state: state.clone(),
+            },
+            EventPriority::Normal,
+            false,
         )?;
         context.register_event_handler::<BlockPlaceEvent, _>(
             BlockPlaceChecks {

@@ -5,7 +5,7 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
-        PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
+        PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent, PlayerMoveEvent,
         PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
     },
     wit::pumpkin::plugin::event::EntityInteractionAction,
@@ -273,20 +273,6 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             ServerboundPacket::Java(JavaServerboundPacket::SAttack(_)) => {
                 self.track_attack(&name, now);
             }
-            ServerboundPacket::Java(JavaServerboundPacket::SSwingArm(packet)) => {
-                let _ = packet.hand;
-                let swings = self.state.with_player(&name, |state| {
-                    PlayerState::push_time(&mut state.swing_times, now)
-                });
-                if swings > MAX_SWINGS_PER_SECOND {
-                    report(
-                        &self.state,
-                        &name,
-                        "Combat.AutoClicker",
-                        "swing-animation rate exceeded 30 per second",
-                    );
-                }
-            }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 let (x, y, z) = packet.cursor_pos;
                 if !(0..=5).contains(&packet.face)
@@ -434,6 +420,38 @@ impl EventHandler<PacketSentEvent> for PacketOrderChecks {
                     }
                 }
             });
+        }
+        event
+    }
+}
+
+
+pub(crate) struct AnimationChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerAnimationEvent> for AnimationChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        event: EventData<PlayerAnimationEvent>,
+    ) -> EventData<PlayerAnimationEvent> {
+        let animation = event.animation_type.to_ascii_lowercase();
+        if animation.contains("swing") {
+            let name = event.player.get_name();
+            if !self.state.is_bedrock(&name) {
+                let swings = self.state.with_player(&name, |state| {
+                    PlayerState::push_time(&mut state.swing_times, Instant::now())
+                });
+                if swings > MAX_SWINGS_PER_SECOND {
+                    report(
+                        &self.state,
+                        &name,
+                        "Combat.AutoClicker",
+                        "swing-animation rate exceeded 30 per second",
+                    );
+                }
+            }
         }
         event
     }
