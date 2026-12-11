@@ -135,9 +135,8 @@ impl PlayerState {
             return (false, false);
         }
 
-        let duplicate = previous.is_some_and(|(old_yaw, old_pitch)| {
-            old_yaw == yaw && old_pitch == pitch
-        });
+        let duplicate =
+            previous.is_some_and(|(old_yaw, old_pitch)| old_yaw == yaw && old_pitch == pitch);
         let modulo_360 = (-360.0..360.0).contains(&yaw)
             && delta_yaw.abs() > 320.0
             && self.last_delta_yaw.abs() < 30.0;

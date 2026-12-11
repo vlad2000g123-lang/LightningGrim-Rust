@@ -766,8 +766,8 @@ impl EventHandler<PlayerMoveEvent> for PhysicsMovementChecks {
             MovementMode::Lava => 0.60,
             MovementMode::Elytra => 0.75,
         };
-        let movement_mismatch = best_horizontal_error > horizontal_limit
-            || best_vertical_error > vertical_limit;
+        let movement_mismatch =
+            best_horizontal_error > horizontal_limit || best_vertical_error > vertical_limit;
         let new_streak = if movement_mismatch {
             prior_streak.saturating_add(1)
         } else {
@@ -836,8 +836,8 @@ mod tests {
     use super::{
         Aabb, MovementInput, MovementMode, block_slipperiness, clip_axis, elytra_candidate,
         finite_position, horizontal_error, input_from_bits, look_vector, movement_candidates,
-        vertical_error,
         normalize_input, resolve_collision, rotate_input, special_candidates, uncertain_inputs,
+        vertical_error,
     };
 
     #[test]
