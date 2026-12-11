@@ -272,10 +272,9 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 
         match &event.packet {
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPosition(packet)) => {
+                self.finish_client_tick_checks(&name);
                 self.state.with_player(&name, |state| {
-                    state.sprint_action_seen = false;
-                    state.sneak_action_seen = false;
-                    state.player_input_seen = false;
+                    state.no_position_ticks = 0;
                 });
                 self.check_timer(&name, now);
                 if self.check_position(&name, packet.position, packet.collision, None) {
@@ -290,10 +289,8 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPositionRotation(packet)) => {
+                self.finish_client_tick_checks(&name);
                 self.state.with_player(&name, |state| {
-                    state.sprint_action_seen = false;
-                    state.sneak_action_seen = false;
-                    state.player_input_seen = false;
                     state.no_position_ticks = 0;
                 });
                 self.check_timer(&name, now);
@@ -317,11 +314,9 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
+                self.finish_client_tick_checks(&name);
                 let in_vehicle = event.player.as_entity().get_vehicle().is_some();
                 let no_position_ticks = self.state.with_player(&name, |state| {
-                    state.sprint_action_seen = false;
-                    state.sneak_action_seen = false;
-                    state.player_input_seen = false;
                     if in_vehicle {
                         state.no_position_ticks = 0;
                     } else {
@@ -593,7 +588,12 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 self.check_sequence(&name, packet.sequence, &mut event.cancelled);
-                let clicked_block = event.player.get_world().get_block_state(packet.position);
+                let clicked_position = BlockPos {
+                    x: packet.position.0,
+                    y: packet.position.1,
+                    z: packet.position.2,
+                };
+                let clicked_block = event.player.get_world().get_block_state(clicked_position);
                 let is_extended = clicked_block.block_name == "minecraft:lectern"
                     || clicked_block.collision_shapes.iter().any(|shape| {
                         shape.max.0 > 1.001
@@ -618,11 +618,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 }
             }
             ServerboundPacket::Java(JavaServerboundPacket::SClientTickEnd) => {
-                self.state.with_player(&name, |state| {
-                    state.player_input_seen = false;
-                    state.sprint_action_seen = false;
-                    state.sneak_action_seen = false;
-                });
+                self.finish_client_tick_checks(&name);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SKeepAlive(packet)) => {
                 let confirmation = self.state.with_player(&name, |state| {
@@ -668,6 +664,20 @@ impl PacketChecks {
                 player_name,
                 "BadPackets.InvalidEntityTarget",
                 "attack or interact packet referenced an entity absent from the current server world",
+            );
+        }
+    }
+
+    fn finish_client_tick_checks(&self, player: &str) {
+        let no_swing = self
+            .state
+            .with_player(player, |state| state.finish_client_tick());
+        if no_swing {
+            report(
+                &self.state,
+                player,
+                "Breaking.NoSwingBreak",
+                "a server-confirmed block break occurred without a swing animation in the client tick",
             );
         }
     }
@@ -1162,6 +1172,7 @@ impl EventHandler<PlayerAnimationEvent> for AnimationChecks {
             let name = event.player.get_name();
             if !self.state.is_bedrock(&name) {
                 let swings = self.state.with_player(&name, |state| {
+                    state.record_swing();
                     PlayerState::push_time(&mut state.swing_times, Instant::now())
                 });
                 if swings > MAX_SWINGS_PER_SECOND {
@@ -1382,6 +1393,22 @@ impl EventHandler<BlockBreakEvent> for BlockBreakChecks {
                         "block break was beyond the player's server interaction range",
                     );
                     return event;
+                }
+
+                let multi_break = self.state.with_player(&name, |state| {
+                    state.record_block_break((
+                        event.block_pos.x,
+                        event.block_pos.y,
+                        event.block_pos.z,
+                    ))
+                });
+                if multi_break {
+                    report(
+                        &self.state,
+                        &name,
+                        "Breaking.MultiBreak",
+                        "different block positions were successfully broken in the same client tick",
+                    );
                 }
 
                 let count = self.state.with_player(&name, |state| {
