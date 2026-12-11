@@ -42,6 +42,55 @@ fn distance(from: Position, to: Position) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+fn look_direction(yaw: f32, pitch: f32) -> Position {
+    let yaw = f64::from(yaw).to_radians();
+    let pitch = f64::from(pitch).to_radians();
+    let cos_pitch = pitch.cos();
+    (-yaw.sin() * cos_pitch, -pitch.sin(), yaw.cos() * cos_pitch)
+}
+
+/// Returns the nearest non-negative ray parameter for an axis-aligned box.
+/// The returned value is a distance because the caller supplies a normalized direction.
+fn ray_box_intersection_distance(
+    origin: Position,
+    direction: Position,
+    min: Position,
+    max: Position,
+) -> Option<f64> {
+    let origins = [origin.0, origin.1, origin.2];
+    let directions = [direction.0, direction.1, direction.2];
+    let minimums = [min.0, min.1, min.2];
+    let maximums = [max.0, max.1, max.2];
+
+    let mut near = 0.0_f64;
+    let mut far = f64::INFINITY;
+
+    for axis in 0..3 {
+        let component = directions[axis];
+        if component.abs() < 1.0e-12 {
+            if origins[axis] < minimums[axis] || origins[axis] > maximums[axis] {
+                return None;
+            }
+            continue;
+        }
+
+        let inverse = 1.0 / component;
+        let mut first = (minimums[axis] - origins[axis]) * inverse;
+        let mut second = (maximums[axis] - origins[axis]) * inverse;
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+
+        near = near.max(first);
+        far = far.min(second);
+        if far < near {
+            return None;
+        }
+    }
+
+    (far >= 0.0).then_some(near.max(0.0))
+}
+
 fn horizontal_distance(from: Position, to: Position) -> f64 {
     let dx = to.0 - from.0;
     let dz = to.2 - from.2;
@@ -1149,17 +1198,59 @@ impl EventHandler<PlayerInteractEntityEvent> for CombatChecks {
             return event;
         }
 
-        if let Some(hit) = player_entity.ray_trace_entity(6.0) {
-            if hit.entity.get_id() as i32 == event.entity_id && hit.distance > MAX_INTERACT_DISTANCE
-            {
-                event.cancelled = true;
+        let world = event.player.get_world();
+        let Some(target) = world
+            .get_entities()
+            .into_iter()
+            .find(|entity| entity.get_id() as i32 == event.entity_id)
+        else {
+            // The packet-level BadPacketsW check also records missing targets. Do not
+            // cancel here: an entity can leave the live world between client and server ticks.
+            return event;
+        };
+
+        let eye = player_entity.get_eye_position();
+        let direction = look_direction(event.player.get_yaw(), event.player.get_pitch());
+        let target_box = target.get_bounding_box();
+        let Some(hit_distance) = ray_box_intersection_distance(
+            eye,
+            direction,
+            target_box.min,
+            target_box.max,
+        ) else {
+            return event;
+        };
+
+        let end = (
+            eye.0 + direction.0 * hit_distance,
+            eye.1 + direction.1 * hit_distance,
+            eye.2 + direction.2 * hit_distance,
+        );
+        if let Some(block_hit) = world.ray_trace_blocks(eye, end) {
+            if distance(eye, block_hit) + 0.01 < hit_distance {
                 report(
                     &self.state,
                     &name,
-                    "Combat.Reach",
-                    "target ray-trace distance exceeded the conservative 4-block limit",
+                    "Combat.WallHit",
+                    "a block collision was closer than the target hitbox",
                 );
+                return event;
             }
+        }
+
+        let reach_limit = if event.player.get_gamemode() == GameMode::Creative {
+            5.0
+        } else {
+            3.0
+        };
+        if hit_distance > reach_limit {
+            event.cancelled = true;
+            report(
+                &self.state,
+                &name,
+                "Combat.Reach",
+                "view ray intersected the target hitbox beyond the game-mode reach limit",
+            );
         }
 
         event
@@ -1481,6 +1572,47 @@ impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
     ) -> EventData<PlayerLeaveEvent> {
         self.state.remove_player(&event.player.get_name());
         event
+    }
+}
+
+#[cfg(test)]
+mod reach_geometry_tests {
+    use super::{ray_box_intersection_distance, look_direction};
+
+    #[test]
+    fn ray_hits_ahead_axis_aligned_box() {
+        let direction = look_direction(0.0, 0.0);
+        let hit = ray_box_intersection_distance(
+            (0.0, 1.0, 0.0),
+            direction,
+            (-0.5, 0.0, 3.0),
+            (0.5, 2.0, 4.0),
+        );
+        assert_eq!(hit, Some(3.0));
+    }
+
+    #[test]
+    fn ray_misses_box_outside_its_horizontal_extent() {
+        let direction = look_direction(0.0, 0.0);
+        let hit = ray_box_intersection_distance(
+            (0.0, 1.0, 0.0),
+            direction,
+            (1.0, 0.0, 3.0),
+            (2.0, 2.0, 4.0),
+        );
+        assert_eq!(hit, None);
+    }
+
+    #[test]
+    fn ray_starting_inside_box_returns_zero() {
+        let direction = look_direction(0.0, 0.0);
+        let hit = ray_box_intersection_distance(
+            (0.0, 1.0, 3.5),
+            direction,
+            (-0.5, 0.0, 3.0),
+            (0.5, 2.0, 4.0),
+        );
+        assert_eq!(hit, Some(0.0));
     }
 }
 
