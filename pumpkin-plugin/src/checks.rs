@@ -584,22 +584,27 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 self.check_sequence(&name, packet.sequence, &mut event.cancelled);
-                let (x, y, z) = packet.cursor_pos;
+                let clicked_block = event.player.get_world().get_block_state(packet.position);
+                let is_extended = clicked_block.block_name == "minecraft:lectern"
+                    || clicked_block.collision_shapes.iter().any(|shape| {
+                        shape.max.0 > 1.001
+                            || shape.max.1 > 1.001
+                            || shape.max.2 > 1.001
+                            || shape.min.0 < -0.001
+                            || shape.min.1 < -0.001
+                            || shape.min.2 < -0.001
+                    });
+                let max_bound = if is_extended { 1.5 } else { 1.0 };
                 if !(0..=1).contains(&packet.hand)
                     || !(0..=5).contains(&packet.face)
-                    || !x.is_finite()
-                    || !y.is_finite()
-                    || !z.is_finite()
-                    || !(-0.1..=1.1).contains(&x)
-                    || !(-0.1..=1.1).contains(&y)
-                    || !(-0.1..=1.1).contains(&z)
+                    || !valid_place_cursor(max_bound, packet.cursor_pos)
                 {
                     event.cancelled = true;
                     report(
                         &self.state,
                         &name,
-                        "Scaffolding.InvalidPlaceCursor",
-                        "block-use face or cursor position was invalid",
+                        "Scaffolding.FabricatedPlace",
+                        "block-use face or cursor position was outside the block's valid shape bounds",
                     );
                 }
             }
@@ -1371,6 +1376,23 @@ impl EventHandler<PlayerChatEvent> for ChatChecks {
 
 /// Inventory sanity checks are event based because Pumpkin exposes
 /// click contents/cursor as typed item-stack handles.
+fn valid_place_cursor(max_bound: f64, cursor: Position) -> bool {
+    const DOUBLE_ROUNDING_ERROR: f64 = 7.450_580_596_923_828e-9;
+    const FLOAT_STEP_AT_ONE: f64 = 1.192_092_895_507_812_5e-7;
+
+    if !finite_position(cursor) {
+        return false;
+    }
+
+    let min_bound = 1.0 - max_bound;
+    cursor.0 >= min_bound - DOUBLE_ROUNDING_ERROR
+        && cursor.1 >= min_bound - DOUBLE_ROUNDING_ERROR
+        && cursor.2 >= min_bound - DOUBLE_ROUNDING_ERROR
+        && cursor.0 <= max_bound + FLOAT_STEP_AT_ONE
+        && cursor.1 <= max_bound + FLOAT_STEP_AT_ONE
+        && cursor.2 <= max_bound + FLOAT_STEP_AT_ONE
+}
+
 fn valid_hotbar_button(click_type: ClickType, hotbar_button: i32) -> bool {
     match click_type {
         ClickType::NumberKey => (0..=8).contains(&hotbar_button),
@@ -1610,6 +1632,32 @@ mod reach_geometry_tests {
             (0.5, 2.0, 4.0),
         );
         assert_eq!(hit, Some(0.0));
+    }
+}
+
+#[cfg(test)]
+mod fabricated_place_tests {
+    use super::valid_place_cursor;
+
+    #[test]
+    fn ordinary_block_cursor_is_strictly_inside_unit_cube() {
+        assert!(valid_place_cursor(1.0, (0.0, 0.5, 1.0)));
+        assert!(valid_place_cursor(1.0, (0.2, 0.5, 0.8)));
+        assert!(!valid_place_cursor(1.0, (-0.01, 0.5, 0.5)));
+        assert!(!valid_place_cursor(1.0, (1.01, 0.5, 0.5)));
+    }
+
+    #[test]
+    fn extended_shape_allows_the_one_and_a_half_block_cursor_bounds() {
+        assert!(valid_place_cursor(1.5, (-0.5, 1.5, 1.5)));
+        assert!(!valid_place_cursor(1.5, (-0.51, 0.5, 0.5)));
+        assert!(!valid_place_cursor(1.5, (1.5001, 0.5, 0.5)));
+    }
+
+    #[test]
+    fn non_finite_cursor_is_never_valid() {
+        assert!(!valid_place_cursor(1.0, (f64::NAN, 0.5, 0.5)));
+        assert!(!valid_place_cursor(1.0, (0.5, f64::INFINITY, 0.5)));
     }
 }
 
