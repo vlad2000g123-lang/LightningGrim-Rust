@@ -7,7 +7,8 @@ use pumpkin_plugin_api::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
         PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
-        PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent, ServerboundPacket,
+        PlayerInputEvent, PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
+        ServerboundPacket,
     },
     player::Player,
     wit::pumpkin::plugin::event::EntityInteractionAction,
@@ -213,6 +214,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 
         match &event.packet {
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPosition(packet)) => {
+                self.check_timer(&name, now);
                 if self.check_position(&name, packet.position, packet.collision, None) {
                     event.cancelled = true;
                 }
@@ -225,6 +227,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerPositionRotation(packet)) => {
+                self.check_timer(&name, now);
                 if self.check_position(
                     &name,
                     packet.position,
@@ -242,6 +245,7 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
                 self.track_movement_rate(&name, now);
             }
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerRotation(packet)) => {
+                self.check_timer(&name, now);
                 if !valid_rotation(packet.yaw, packet.pitch) {
                     event.cancelled = true;
                     report(
@@ -354,6 +358,22 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
+    fn check_timer(&self, player: &str, now: Instant) {
+        let observation = self
+            .state
+            .with_player(player, |state| state.observe_movement_packet(now));
+        if let Some((balance, drift_limit)) = observation {
+            if balance > drift_limit {
+                report(
+                    &self.state,
+                    player,
+                    "Timer.Timer",
+                    "movement packet clock exceeded the latency-adjusted real-time budget",
+                );
+            }
+        }
+    }
+
     fn check_ground_claim(
         &self,
         player: &Player,
@@ -653,6 +673,53 @@ fn collision_shape_supports_feet(
 
 fn valid_rotation(yaw: f32, pitch: f32) -> bool {
     yaw.is_finite() && pitch.is_finite() && pitch.abs() <= 90.0
+}
+
+
+fn parse_input_bits(input: &str) -> Option<u8> {
+    let input = input.trim();
+    if input.is_empty()
+        || input.len() > 8
+        || !input.bytes().all(|bit| bit == b'0' || bit == b'1')
+    {
+        return None;
+    }
+    let bits = u8::from_str_radix(input, 2).ok()?;
+    (bits & 0b1000_0000 == 0).then_some(bits)
+}
+
+pub(crate) struct PlayerInputChecks {
+    pub(crate) state: SharedState,
+}
+
+impl EventHandler<PlayerInputEvent> for PlayerInputChecks {
+    fn handle(
+        &self,
+        _server: Server,
+        mut event: EventData<PlayerInputEvent>,
+    ) -> EventData<PlayerInputEvent> {
+        if event.cancelled {
+            return event;
+        }
+
+        let name = event.player.get_name();
+        match parse_input_bits(&event.input) {
+            Some(bits) => self.state.with_player(&name, |state| {
+                state.input_bits = bits;
+                state.last_input_at = Some(Instant::now());
+            }),
+            None => {
+                event.cancelled = true;
+                report(
+                    &self.state,
+                    &name,
+                    "BadPackets.InvalidPlayerInput",
+                    "player input event contained a malformed or reserved bit mask",
+                );
+            }
+        }
+        event
+    }
 }
 
 /// Observe outbound keep-alives so the inbound handler can detect responses
@@ -956,7 +1023,7 @@ impl EventHandler<PlayerLeaveEvent> for PlayerCleanup {
 
 #[cfg(test)]
 mod collision_tests {
-    use super::collision_shape_supports_feet;
+    use super::{collision_shape_supports_feet, parse_input_bits};
 
     #[test]
     fn full_block_supports_player_at_its_top_face() {
@@ -1001,4 +1068,21 @@ mod collision_tests {
             0.3,
         ));
     }
+    #[test]
+    fn parses_pumpkin_binary_player_input() {
+        assert_eq!(parse_input_bits("100000"), Some(32));
+        assert_eq!(parse_input_bits("1000001"), Some(65));
+        assert_eq!(parse_input_bits("0"), Some(0));
+    }
+
+    #[test]
+    fn rejects_reserved_player_input_bit() {
+        assert_eq!(parse_input_bits("10000000"), None);
+    }
+
+    #[test]
+    fn rejects_non_binary_player_input() {
+        assert_eq!(parse_input_bits("10x01"), None);
+    }
+
 }

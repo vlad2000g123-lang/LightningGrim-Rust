@@ -37,6 +37,13 @@ pub(crate) struct PlayerState {
     pub(crate) pending_world_transactions: VecDeque<(i64, Vec<WorldUpdate>)>,
     pub(crate) confirmed_block_states: HashMap<(i32, i32, i32), i32>,
     pub(crate) unloaded_chunks: HashSet<(i32, i32)>,
+    pub(crate) keepalive_sent_at: HashMap<i64, Instant>,
+    pub(crate) keepalive_rtt: Duration,
+    pub(crate) input_bits: u8,
+    pub(crate) last_input_at: Option<Instant>,
+    pub(crate) timer_last_movement_at: Option<Instant>,
+    pub(crate) timer_pause_until: Option<Instant>,
+    pub(crate) timer_balance_nanos: i128,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     pub(crate) unsupported_ground_claims: u8,
     violation_levels: HashMap<&'static str, u32>,
@@ -101,11 +108,13 @@ impl PlayerState {
             .push_back((keep_alive_id, updates));
         self.outstanding_keepalives.insert(keep_alive_id);
         self.keepalive_tracking_started = true;
+        self.keepalive_sent_at.insert(keep_alive_id, Instant::now());
 
         // Bound memory if a client stops acknowledging packets.
         while self.pending_world_transactions.len() > 64 {
             if let Some((expired_id, _)) = self.pending_world_transactions.pop_front() {
                 self.outstanding_keepalives.remove(&expired_id);
+                self.keepalive_sent_at.remove(&expired_id);
             }
         }
         while self.outstanding_keepalives.len() > 64 {
@@ -126,18 +135,61 @@ impl PlayerState {
             .iter()
             .position(|(id, _)| *id == keep_alive_id)?;
         let in_order = checkpoint_index == 0;
+        if let Some(sent_at) = self.keepalive_sent_at.remove(&keep_alive_id) {
+            self.keepalive_rtt = Instant::now().saturating_duration_since(sent_at);
+        }
 
         for _ in 0..=checkpoint_index {
             let Some((id, updates)) = self.pending_world_transactions.pop_front() else {
                 break;
             };
             self.outstanding_keepalives.remove(&id);
+            self.keepalive_sent_at.remove(&id);
             for update in updates {
                 self.apply_confirmed_world_update(update);
             }
         }
 
         Some(in_order)
+    }
+
+    /// Returns (balance, drift-limit) once enough movement packets have arrived.
+    /// Long gaps reset the accumulator and create a short settling window so a
+    /// burst after lag does not look like a fast client clock.
+    pub(crate) fn observe_movement_packet(&mut self, now: Instant) -> Option<(i128, i128)> {
+        if let Some(pause_until) = self.timer_pause_until {
+            self.timer_last_movement_at = Some(now);
+            if now < pause_until {
+                return None;
+            }
+            self.timer_pause_until = None;
+            self.timer_balance_nanos = 0;
+            return None;
+        }
+
+        let previous = self.timer_last_movement_at.replace(now);
+        let Some(previous) = previous else {
+            return None;
+        };
+
+        let elapsed = now.saturating_duration_since(previous);
+        if elapsed > Duration::from_millis(150) {
+            self.timer_balance_nanos = 0;
+            self.timer_pause_until = Some(now + Duration::from_millis(500));
+            return None;
+        }
+
+        let elapsed_nanos = elapsed.as_nanos().min(i128::MAX as u128) as i128;
+        self.timer_balance_nanos = self
+            .timer_balance_nanos
+            .saturating_add(50_000_000 - elapsed_nanos)
+            .clamp(-2_000_000_000, 2_000_000_000);
+
+        // Grim's default drift is 120 ms. Add a fraction of measured round-trip
+        // time to account for timing jitter without allowing unlimited drift.
+        let network_drift = (self.keepalive_rtt.as_nanos() as i128 / 4).clamp(0, 400_000_000);
+        let drift_limit = 120_000_000 + network_drift;
+        Some((self.timer_balance_nanos, drift_limit))
     }
 
     fn apply_confirmed_world_update(&mut self, update: WorldUpdate) {
@@ -290,4 +342,47 @@ mod tests {
         assert!(!state.confirmed_block_states.contains_key(&position));
         assert!(state.unloaded_chunks.contains(&(1, -1)));
     }
+
+    #[test]
+    fn timer_balance_accumulates_a_fast_clock() {
+        let start = Instant::now();
+        let mut state = PlayerState::default();
+
+        assert_eq!(state.observe_movement_packet(start), None);
+        let mut last = None;
+        for tick in 1..=250 {
+            last = state.observe_movement_packet(start + Duration::from_micros(49_500 * tick));
+        }
+        let (balance, drift) = last.expect("the second and later packets produce a timer sample");
+        assert!(balance > drift);
+    }
+
+    #[test]
+    fn timer_balance_resets_after_a_network_pause() {
+        let start = Instant::now();
+        let mut state = PlayerState::default();
+
+        state.observe_movement_packet(start);
+        state.observe_movement_packet(start + Duration::from_millis(49));
+        assert!(state.timer_balance_nanos > 0);
+
+        assert_eq!(
+            state.observe_movement_packet(start + Duration::from_millis(300)),
+            None
+        );
+        assert_eq!(state.timer_balance_nanos, 0);
+        assert_eq!(
+            state.observe_movement_packet(start + Duration::from_millis(600)),
+            None
+        );
+        assert_eq!(
+            state.observe_movement_packet(start + Duration::from_millis(800)),
+            None
+        );
+        assert_eq!(
+            state.observe_movement_packet(start + Duration::from_millis(850)),
+            Some((0, 120_000_000))
+        );
+    }
+
 }
