@@ -1372,11 +1372,8 @@ impl EventHandler<BlockBreakEvent> for BlockBreakChecks {
 
                 // Non-solid blocks can have no collision shapes but remain breakable.
                 if !closest_distance.is_finite() {
-                    closest_distance = point_aabb_distance(
-                        eye,
-                        base,
-                        (base.0 + 1.0, base.1 + 1.0, base.2 + 1.0),
-                    );
+                    closest_distance =
+                        point_aabb_distance(eye, base, (base.0 + 1.0, base.1 + 1.0, base.2 + 1.0));
                 }
 
                 let reach = player_entity
@@ -1736,14 +1733,13 @@ mod breaking_geometry_tests {
     #[test]
     fn point_outside_block_uses_nearest_aabb_point() {
         assert!(
-            (point_aabb_distance((2.0, 0.5, 0.5), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)) - 1.0)
-                .abs()
+            (point_aabb_distance((2.0, 0.5, 0.5), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)) - 1.0).abs()
                 < 1.0e-9
         );
         assert!(
             (point_aabb_distance((2.0, 2.0, 2.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
                 - 3.0_f64.sqrt())
-                .abs()
+            .abs()
                 < 1.0e-9
         );
     }
