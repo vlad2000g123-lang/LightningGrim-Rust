@@ -10,10 +10,9 @@ use std::{
 };
 
 use pumpkin_plugin_api::{
-    Context, Plugin, PluginMetadata, Result, Server, register_plugin,
-    events::{
-        EventData, EventHandler, EventPriority, PlayerLeaveEvent, PlayerMoveEvent,
-    },
+    Context, Plugin, PluginMetadata, Result, Server,
+    events::{EventData, EventHandler, EventPriority, PlayerLeaveEvent, PlayerMoveEvent},
+    register_plugin,
 };
 
 const MAX_WORLD_COORDINATE: f64 = 30_000_000.0;
@@ -195,10 +194,7 @@ mod tests {
 
     #[test]
     fn accepts_normal_movement() {
-        assert_eq!(
-            inspect_movement((0.0, 64.0, 0.0), (0.25, 64.0, 0.25)),
-            None
-        );
+        assert_eq!(inspect_movement((0.0, 64.0, 0.0), (0.25, 64.0, 0.25)), None);
     }
 
     #[test]
@@ -235,9 +231,6 @@ mod tests {
 
     #[test]
     fn accepts_displacements_at_the_conservative_limit() {
-        assert_eq!(
-            inspect_movement((0.0, 64.0, 0.0), (32.0, 96.0, 0.0)),
-            None
-        );
+        assert_eq!(inspect_movement((0.0, 64.0, 0.0), (32.0, 96.0, 0.0)), None);
     }
 }
