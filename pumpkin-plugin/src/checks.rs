@@ -715,9 +715,8 @@ impl PacketChecks {
         } else {
             face != 0
         };
-        let invalid_non_dig_target = !is_digging
-            && !is_direction_change
-            && (position != (0, 0, 0) || sequence != 0);
+        let invalid_non_dig_target =
+            !is_digging && !is_direction_change && (position != (0, 0, 0) || sequence != 0);
         let invalid_cancel_sequence = status == 1 && sequence != 0;
 
         if invalid_face || invalid_non_dig_target || invalid_cancel_sequence {
