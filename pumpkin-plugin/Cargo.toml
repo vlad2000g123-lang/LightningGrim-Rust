@@ -1,0 +1,20 @@
+[package]
+name = "lightninggrim-pumpkin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pumpkin 0.2.2 uses the v0.2 WIT plugin ABI. Pin the exact released commit:
+# the crates.io 0.2.1 package still exposes the older v0.1 interface.
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "eda69440e6369c5f8a05c3f69fc809c40dab93a6", package = "pumpkin-plugin-api" }
+tracing = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
