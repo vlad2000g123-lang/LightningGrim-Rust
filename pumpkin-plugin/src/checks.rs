@@ -6,8 +6,8 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, ClientboundPacket, EventData, EventHandler,
         JavaClientboundPacket, JavaServerboundPacket, PacketReceivedEvent, PacketSentEvent,
-        PlayerAnimationEvent, PlayerChatEvent, PlayerInteractEntityEvent, PlayerLeaveEvent,
-        PlayerInputEvent, PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
+        PlayerAnimationEvent, PlayerChatEvent, PlayerInputEvent, PlayerInteractEntityEvent,
+        PlayerLeaveEvent, PlayerMoveEvent, PlayerTeleportEvent, PlayerToggleSprintEvent,
         ServerboundPacket,
     },
     player::Player,
@@ -678,10 +678,7 @@ fn valid_rotation(yaw: f32, pitch: f32) -> bool {
 
 fn parse_input_bits(input: &str) -> Option<u8> {
     let input = input.trim();
-    if input.is_empty()
-        || input.len() > 8
-        || !input.bytes().all(|bit| bit == b'0' || bit == b'1')
-    {
+    if input.is_empty() || input.len() > 8 || !input.bytes().all(|bit| bit == b'0' || bit == b'1') {
         return None;
     }
     let bits = u8::from_str_radix(input, 2).ok()?;
@@ -1084,5 +1081,4 @@ mod collision_tests {
     fn rejects_non_binary_player_input() {
         assert_eq!(parse_input_bits("10x01"), None);
     }
-
 }
