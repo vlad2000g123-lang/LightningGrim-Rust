@@ -275,7 +275,14 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
             }
 
             ServerboundPacket::Java(JavaServerboundPacket::SPlayerAction(packet)) => {
-                self.check_dig_action(&name, packet.status, packet.position, packet.face, now, &mut event.cancelled);
+                self.check_dig_action(
+                    &name,
+                    packet.status,
+                    packet.position,
+                    packet.face,
+                    now,
+                    &mut event.cancelled,
+                );
             }
             ServerboundPacket::Java(JavaServerboundPacket::SUseItemOn(packet)) => {
                 let (x, y, z) = packet.cursor_pos;
@@ -320,7 +327,6 @@ impl EventHandler<PacketReceivedEvent> for PacketChecks {
 }
 
 impl PacketChecks {
-
     fn check_dig_action(
         &self,
         player: &str,
