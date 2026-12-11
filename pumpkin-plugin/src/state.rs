@@ -54,6 +54,10 @@ pub(crate) struct PlayerState {
     pub(crate) elytra_boost_until: Option<Instant>,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     pub(crate) unsupported_ground_claims: u8,
+    pub(crate) last_rotation: Option<(f32, f32)>,
+    pub(crate) last_delta_yaw: f32,
+    pub(crate) aim_exempt_until: Option<Instant>,
+    pub(crate) last_held_slot: Option<i32>,
     violation_levels: HashMap<&'static str, u32>,
     last_alerts: HashMap<&'static str, Instant>,
 }
@@ -106,6 +110,41 @@ impl PlayerState {
         self.physics_position = None;
         self.physics_last_at = None;
         self.physics_mismatch_streak = 0;
+        self.last_rotation = None;
+        self.last_delta_yaw = 0.0;
+        // Grim exempts the first rotation update after a server teleport.
+        self.aim_exempt_until = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Returns duplicate-look and modulo-360 signatures for one client rotation update.
+    /// Teleports and vehicle transitions re-seed the baseline without producing flags.
+    pub(crate) fn observe_rotation(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+        now: Instant,
+        exempt: bool,
+    ) -> (bool, bool) {
+        let teleport_exempt = self.aim_exempt_until.is_some_and(|until| now < until);
+        let previous = self.last_rotation;
+        let delta_yaw = previous.map_or(0.0, |(old_yaw, _)| yaw - old_yaw);
+
+        if exempt || teleport_exempt {
+            self.last_rotation = Some((yaw, pitch));
+            self.last_delta_yaw = 0.0;
+            return (false, false);
+        }
+
+        let duplicate = previous.is_some_and(|(old_yaw, old_pitch)| {
+            old_yaw == yaw && old_pitch == pitch
+        });
+        let modulo_360 = (-360.0..360.0).contains(&yaw)
+            && delta_yaw.abs() > 320.0
+            && self.last_delta_yaw.abs() < 30.0;
+
+        self.last_rotation = Some((yaw, pitch));
+        self.last_delta_yaw = delta_yaw;
+        (duplicate, modulo_360)
     }
 
     pub(crate) fn stage_world_update(&mut self, update: WorldUpdate) {
