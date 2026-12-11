@@ -668,7 +668,8 @@ impl EventHandler<PacketSentEvent> for PacketOrderChecks {
         event: EventData<PacketSentEvent>,
     ) -> EventData<PacketSentEvent> {
         let name = event.player.get_name();
-        if let ClientboundPacket::Java(JavaClientboundPacket::CBlockUpdate(packet)) = &event.packet {
+        if let ClientboundPacket::Java(JavaClientboundPacket::CBlockUpdate(packet)) = &event.packet
+        {
             self.state.with_player(&name, |state| {
                 state.stage_world_update(WorldUpdate::Block {
                     position: packet.location,
@@ -677,7 +678,8 @@ impl EventHandler<PacketSentEvent> for PacketOrderChecks {
             });
         }
 
-        if let ClientboundPacket::Java(JavaClientboundPacket::CUnloadChunk(packet)) = &event.packet {
+        if let ClientboundPacket::Java(JavaClientboundPacket::CUnloadChunk(packet)) = &event.packet
+        {
             self.state.with_player(&name, |state| {
                 state.stage_world_update(WorldUpdate::UnloadChunk {
                     x: packet.x,

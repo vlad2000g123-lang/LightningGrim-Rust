@@ -149,9 +149,10 @@ impl PlayerState {
             }
             WorldUpdate::UnloadChunk { x, z } => {
                 self.unloaded_chunks.insert((x, z));
-                self.confirmed_block_states.retain(|(block_x, _, block_z), _| {
-                    block_x.div_euclid(16) != x || block_z.div_euclid(16) != z
-                });
+                self.confirmed_block_states
+                    .retain(|(block_x, _, block_z), _| {
+                        block_x.div_euclid(16) != x || block_z.div_euclid(16) != z
+                    });
             }
         }
     }
@@ -289,5 +290,4 @@ mod tests {
         assert!(!state.confirmed_block_states.contains_key(&position));
         assert!(state.unloaded_chunks.contains(&(1, -1)));
     }
-
 }
