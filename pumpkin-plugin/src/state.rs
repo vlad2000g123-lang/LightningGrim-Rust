@@ -44,6 +44,10 @@ pub(crate) struct PlayerState {
     pub(crate) timer_last_movement_at: Option<Instant>,
     pub(crate) timer_pause_until: Option<Instant>,
     pub(crate) timer_balance_nanos: i128,
+    pub(crate) physics_velocity: Option<(f64, f64, f64)>,
+    pub(crate) physics_position: Option<(f64, f64, f64)>,
+    pub(crate) physics_last_at: Option<Instant>,
+    pub(crate) physics_mismatch_streak: u8,
     pub(crate) active_dig: Option<((i32, i32, i32), Instant)>,
     pub(crate) unsupported_ground_claims: u8,
     violation_levels: HashMap<&'static str, u32>,
@@ -94,6 +98,10 @@ impl PlayerState {
     pub(crate) fn reset_motion_windows(&mut self) {
         self.movement_packet_times.clear();
         self.movement_distances.clear();
+        self.physics_velocity = None;
+        self.physics_position = None;
+        self.physics_last_at = None;
+        self.physics_mismatch_streak = 0;
     }
 
     pub(crate) fn stage_world_update(&mut self, update: WorldUpdate) {

@@ -4,6 +4,7 @@
 //! packet APIs; it does not embed the original Java/Netty runtime.
 
 mod checks;
+mod physics;
 mod state;
 
 use pumpkin_plugin_api::{
@@ -20,6 +21,7 @@ use checks::{
     AnimationChecks, BlockBreakChecks, BlockPlaceChecks, ChatChecks, CombatChecks, MovementChecks,
     PacketChecks, PacketOrderChecks, PlayerCleanup, PlayerInputChecks, SprintChecks, TeleportReset,
 };
+use physics::PhysicsMovementChecks;
 use state::SharedState;
 
 struct LightningGrimPumpkin;
@@ -66,6 +68,13 @@ impl Plugin for LightningGrimPumpkin {
             },
             EventPriority::High,
             true,
+        )?;
+        context.register_event_handler::<PlayerMoveEvent, _>(
+            PhysicsMovementChecks {
+                state: state.clone(),
+            },
+            EventPriority::Normal,
+            false,
         )?;
         context.register_event_handler::<PlayerInteractEntityEvent, _>(
             CombatChecks {

@@ -13,7 +13,7 @@ anti-cheat baseline. It must not be described as a complete GrimAC replacement.
 | BadPackets | finite/world-bound movement coordinates, rotation/pitch checks, reserved collision bits, interact enum/cursor and dig-face validation |
 | Crash | incoming payload cap and packet-rate flood guard |
 | Timer | movement packet rate window (not transaction-clock prediction) |
-| Movement | invalid movement cancellation, rolling speed budget and vertical anomaly alerts; not Grim's full vanilla simulation |
+| Movement | invalid movement cancellation, rolling speed budget, vertical anomaly alerts and a conservative normal-ground prediction envelope using input bits, yaw, attributes and block collision shapes |
 | PacketOrder | keep-alive sequencing, acknowledged block-update/unload queue, dig start/cancel/finish target consistency and destroy-direction tracking |
 | Combat | self-interact guard, ray-traced reach check, attack CPS and animation-event swing CPS |
 | Scaffolding | place cursor/face validation, placement reach and rapid-place alert |
@@ -51,8 +51,10 @@ The generated component is
 The current milestone is not complete GrimAC parity. The following original subsystems still need
 dedicated Rust implementations and compatibility testing:
 
-- **Movement prediction:** vanilla physics simulation, collision ordering, fluids, webs, ladders,
-  slime/honey, vehicles, elytra, effects, version-specific attributes and setback/rewind.
+- **Movement prediction:** the current ground/air baseline only enumerates input and collision-order
+  candidates for ordinary land movement. Full vanilla physics still needs fluid, webs, ladders,
+  slime/honey factors, vehicles, elytra, effects, version-specific movement transforms, 0.03 tick
+  handling, uncertainty/knockback, and setback/rewind.
 - **World replication and latency compensation:** full per-player chunk palettes/entity snapshots,
   delayed multi-block/chunk updates, transaction clocks, knockback/explosion tracking and inventory
   state. The current release exposes block update/unload packets and keep-alives, which are queued
